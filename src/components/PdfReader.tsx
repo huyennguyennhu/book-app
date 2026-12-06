@@ -1,0 +1,1356 @@
+"use client";
+
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import Link from "next/link";
+import {
+  ArrowLeft,
+  Bookmark as BookmarkIcon,
+  ChevronLeft,
+  ChevronRight,
+  Download,
+  Highlighter,
+  Loader2,
+  MapPin,
+  PanelRightClose,
+  PanelRightOpen,
+  Trash2,
+  X,
+  ZoomIn,
+  ZoomOut,
+} from "lucide-react";
+import type { PDFDocumentProxy, RenderTask } from "pdfjs-dist";
+import type {
+  Book,
+  BookAnnotationsExport,
+  Bookmark,
+  Highlight,
+  HighlightColor,
+  NormalizedRect,
+  NoteColor,
+  PageNote,
+} from "@/types/book";
+import {
+  deleteBookmark,
+  deleteHighlight,
+  deletePageNote,
+  generateId,
+  getBook,
+  getBookFileData,
+  listBookmarks,
+  listHighlights,
+  listPageNotes,
+  updateBookProgress,
+  upsertBookmark,
+  upsertHighlight,
+  upsertPageNote,
+} from "@/lib/storage";
+import AnnotationSidebar, { type SidebarTab } from "./AnnotationSidebar";
+
+type ToolMode = "select" | "pin";
+
+const HIGHLIGHT_BG_CLASSES: Record<HighlightColor, string> = {
+  yellow: "bg-yellow-300/55 hover:bg-yellow-300/75",
+  green: "bg-emerald-300/55 hover:bg-emerald-300/75",
+  blue: "bg-sky-300/55 hover:bg-sky-300/75",
+  pink: "bg-pink-300/55 hover:bg-pink-300/75",
+  purple: "bg-purple-300/55 hover:bg-purple-300/75",
+};
+
+const HIGHLIGHT_ACTIVE_BG_CLASSES: Record<HighlightColor, string> = {
+  yellow:
+    "bg-yellow-300/95 ring-2 ring-amber-500 shadow-[0_0_14px_rgba(250,204,21,0.9)] brightness-110",
+  green:
+    "bg-emerald-300/95 ring-2 ring-emerald-500 shadow-[0_0_14px_rgba(52,211,153,0.9)] brightness-110",
+  blue: "bg-sky-300/95 ring-2 ring-sky-500 shadow-[0_0_14px_rgba(56,189,248,0.9)] brightness-110",
+  pink: "bg-pink-300/95 ring-2 ring-pink-500 shadow-[0_0_14px_rgba(244,114,182,0.9)] brightness-110",
+  purple:
+    "bg-purple-300/95 ring-2 ring-purple-500 shadow-[0_0_14px_rgba(192,132,252,0.9)] brightness-110",
+};
+
+const PIN_COLOR_CLASSES: Record<NoteColor, string> = {
+  amber: "bg-amber-500 border-amber-700 text-white",
+  sky: "bg-sky-500 border-sky-700 text-white",
+  emerald: "bg-emerald-500 border-emerald-700 text-white",
+  rose: "bg-rose-500 border-rose-700 text-white",
+};
+
+interface PendingSelection {
+  text: string;
+  rects: NormalizedRect[];
+  anchorX: number; // %
+  anchorY: number; // %
+}
+
+export default function PdfReader({ bookId }: { bookId: string }) {
+  const [book, setBook] = useState<Book | null>(null);
+  const [pdfDoc, setPdfDoc] = useState<PDFDocumentProxy | null>(null);
+  const [currentPage, setCurrentPage] = useState(1);
+  const [pageInput, setPageInput] = useState("1");
+  const [totalPages, setTotalPages] = useState(0);
+  const [scale, setScale] = useState(1.25);
+  const [loading, setLoading] = useState(true);
+  const [rendering, setRendering] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const [bookmarks, setBookmarks] = useState<Bookmark[]>([]);
+  const [highlights, setHighlights] = useState<Highlight[]>([]);
+  const [pageNotes, setPageNotes] = useState<PageNote[]>([]);
+
+  const [toolMode, setToolMode] = useState<ToolMode>("select");
+  const [sidebarOpen, setSidebarOpen] = useState(() =>
+    typeof window !== "undefined" ? window.innerWidth >= 1024 : true
+  );
+  const [activeTab, setActiveTab] = useState<SidebarTab>("bookmarks");
+
+  // Pending selection for new highlight
+  const [pendingSelection, setPendingSelection] =
+    useState<PendingSelection | null>(null);
+  const [hlColor, setHlColor] = useState<HighlightColor>("yellow");
+  const [hlNote, setHlNote] = useState("");
+
+  // Active highlight popover
+  const [activeHighlightId, setActiveHighlightId] = useState<string | null>(
+    null
+  );
+
+  // Active pin popover (existing or newly placed)
+  const [activePinId, setActivePinId] = useState<string | null>(null);
+  const [pinDraftTitle, setPinDraftTitle] = useState("");
+  const [pinDraftContent, setPinDraftContent] = useState("");
+  const [pinDraftColor, setPinDraftColor] = useState<NoteColor>("amber");
+
+  // Bookmark quick modal
+  const [bookmarkModalOpen, setBookmarkModalOpen] = useState(false);
+  const [bmTitle, setBmTitle] = useState("");
+  const [bmNote, setBmNote] = useState("");
+  const [bmColor, setBmColor] = useState<NoteColor>("amber");
+
+  const pageContainerRef = useRef<HTMLDivElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const textLayerRef = useRef<HTMLDivElement | null>(null);
+  const renderTaskRef = useRef<RenderTask | null>(null);
+
+  // Load book + PDF + annotations
+  useEffect(() => {
+    let cancelled = false;
+    let loadingTask: ReturnType<typeof import("pdfjs-dist")["getDocument"]> | null = null;
+
+    async function init() {
+      try {
+        setLoading(true);
+        setError(null);
+
+        const found = await getBook(bookId);
+        if (!found) {
+          setError("Không tìm thấy cuốn sách này.");
+          setLoading(false);
+          return;
+        }
+        if (cancelled) return;
+        setBook(found);
+
+        const [fileBytes, bmList, hlList, pnList] = await Promise.all([
+          getBookFileData(found),
+          listBookmarks(bookId),
+          listHighlights(bookId),
+          listPageNotes(bookId),
+        ]);
+        if (cancelled) return;
+
+        setBookmarks(bmList);
+        setHighlights(hlList);
+        setPageNotes(pnList);
+
+        const pdfjs = await import("pdfjs-dist");
+        pdfjs.GlobalWorkerOptions.workerSrc = "/pdf.worker.min.mjs";
+
+        const task = pdfjs.getDocument({ data: fileBytes });
+        loadingTask = task;
+        const doc = await task.promise;
+        if (cancelled) {
+          await task.destroy();
+          return;
+        }
+
+        const initialPage = Math.min(
+          Math.max(1, found.currentPage || 1),
+          doc.numPages
+        );
+
+        // Auto-fit PDF width on mobile screens (e.g., Samsung Galaxy A25 360-412px)
+        if (typeof window !== "undefined" && window.innerWidth < 768) {
+          const firstPage = await doc.getPage(initialPage);
+          const baseViewport = firstPage.getViewport({ scale: 1 });
+          if (baseViewport.width > 0) {
+            const fitScale = (window.innerWidth - 24) / baseViewport.width;
+            setScale(Math.max(0.4, Math.min(1.25, +fitScale.toFixed(2))));
+          }
+        }
+
+        setPdfDoc(doc);
+        setTotalPages(doc.numPages);
+        setCurrentPage(initialPage);
+        setPageInput(String(initialPage));
+
+        if (found.totalPages !== doc.numPages) {
+          void updateBookProgress(bookId, initialPage, doc.numPages);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setError(
+            err instanceof Error
+              ? err.message
+              : "Không thể mở file PDF. Vui lòng thử lại."
+          );
+        }
+      } finally {
+        if (!cancelled) {
+          setLoading(false);
+        }
+      }
+    }
+
+    void init();
+
+    return () => {
+      cancelled = true;
+      if (loadingTask) {
+        void loadingTask.destroy();
+      }
+    };
+  }, [bookId]);
+
+  // Render current PDF page + TextLayer
+  useEffect(() => {
+    if (!pdfDoc) return;
+    let cancelled = false;
+
+    async function renderPage() {
+      if (!pdfDoc || !canvasRef.current || !textLayerRef.current) return;
+      try {
+        setRendering(true);
+        if (renderTaskRef.current) {
+          renderTaskRef.current.cancel();
+        }
+
+        const page = await pdfDoc.getPage(currentPage);
+        if (cancelled) return;
+
+        const viewport = page.getViewport({ scale });
+        const dpr = window.devicePixelRatio || 1;
+        const canvas = canvasRef.current;
+        const context = canvas.getContext("2d");
+        if (!context) return;
+
+        canvas.width = Math.floor(viewport.width * dpr);
+        canvas.height = Math.floor(viewport.height * dpr);
+        canvas.style.width = `${viewport.width}px`;
+        canvas.style.height = `${viewport.height}px`;
+
+        if (pageContainerRef.current) {
+          pageContainerRef.current.style.width = `${viewport.width}px`;
+          pageContainerRef.current.style.height = `${viewport.height}px`;
+        }
+
+        const renderContext = {
+          canvasContext: context,
+          canvas,
+          viewport,
+          transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : undefined,
+        };
+
+        const task = page.render(renderContext);
+        renderTaskRef.current = task;
+        await task.promise;
+        if (cancelled) return;
+
+        // Render text layer
+        const textContainer = textLayerRef.current;
+        textContainer.innerHTML = "";
+        textContainer.style.setProperty("--scale-factor", String(scale));
+        textContainer.style.setProperty("--total-scale-factor", String(scale));
+        textContainer.style.width = `${viewport.width}px`;
+        textContainer.style.height = `${viewport.height}px`;
+
+        const pdfjs = await import("pdfjs-dist");
+        const textContent = await page.getTextContent();
+        if (cancelled) return;
+
+        const textLayer = new pdfjs.TextLayer({
+          textContentSource: textContent,
+          container: textContainer,
+          viewport,
+        });
+        await textLayer.render();
+      } catch (err) {
+        if (
+          err &&
+          typeof err === "object" &&
+          "name" in err &&
+          err.name === "RenderingCancelledException"
+        ) {
+          return;
+        }
+        console.error("Render page error:", err);
+      } finally {
+        if (!cancelled) {
+          setRendering(false);
+        }
+      }
+    }
+
+    void renderPage();
+
+    return () => {
+      cancelled = true;
+      if (renderTaskRef.current) {
+        renderTaskRef.current.cancel();
+      }
+    };
+  }, [pdfDoc, currentPage, scale]);
+
+  const goToPage = useCallback(
+    (target: number) => {
+      if (totalPages <= 0) return;
+      const clamped = Math.min(Math.max(1, target), totalPages);
+      setCurrentPage(clamped);
+      setPageInput(String(clamped));
+      setPendingSelection(null);
+      setActiveHighlightId(null);
+      setActivePinId(null);
+      void updateBookProgress(bookId, clamped, totalPages);
+    },
+    [bookId, totalPages]
+  );
+
+  // Keyboard navigation (ArrowLeft / ArrowRight)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA") return;
+      if (e.key === "ArrowRight") {
+        goToPage(currentPage + 1);
+      } else if (e.key === "ArrowLeft") {
+        goToPage(currentPage - 1);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [currentPage, goToPage]);
+
+  // Handle text selection for Highlight + Note
+  const handleMouseUp = () => {
+    if (toolMode !== "select" || !pageContainerRef.current) return;
+    const selection = window.getSelection();
+    if (!selection || selection.isCollapsed) {
+      return;
+    }
+
+    const text = selection.toString().trim();
+    if (!text) return;
+
+    const range = selection.getRangeAt(0);
+    const containerRect = pageContainerRef.current.getBoundingClientRect();
+    if (containerRect.width === 0 || containerRect.height === 0) return;
+
+    // Ensure selection is inside textLayer
+    if (
+      textLayerRef.current &&
+      !textLayerRef.current.contains(range.commonAncestorContainer)
+    ) {
+      return;
+    }
+
+    const clientRects = Array.from(range.getClientRects()).filter(
+      (r) => r.width > 1 && r.height > 1
+    );
+    if (clientRects.length === 0) return;
+
+    const normalized: NormalizedRect[] = clientRects.map((r) => ({
+      x: ((r.left - containerRect.left) / containerRect.width) * 100,
+      y: ((r.top - containerRect.top) / containerRect.height) * 100,
+      width: (r.width / containerRect.width) * 100,
+      height: (r.height / containerRect.height) * 100,
+    }));
+
+    const first = normalized[0];
+    setPendingSelection({
+      text,
+      rects: normalized,
+      anchorX: Math.min(80, Math.max(10, first.x)),
+      anchorY: Math.min(85, first.y + first.height + 1.5),
+    });
+    setHlNote("");
+    setActiveHighlightId(null);
+    setActivePinId(null);
+  };
+
+  const handleSaveNewHighlight = async () => {
+    if (!pendingSelection) return;
+    const now = new Date().toISOString();
+    const created: Highlight = {
+      id: generateId(),
+      bookId,
+      pageNumber: currentPage,
+      text: pendingSelection.text,
+      note: hlNote.trim(),
+      color: hlColor,
+      rects: pendingSelection.rects,
+      createdAt: now,
+      updatedAt: now,
+    };
+    const saved = await upsertHighlight(created);
+    setHighlights((prev) =>
+      [...prev, saved].sort((a, b) => a.pageNumber - b.pageNumber)
+    );
+    setPendingSelection(null);
+    setHlNote("");
+    window.getSelection()?.removeAllRanges();
+    setActiveTab("highlights");
+  };
+
+  // Handle clicking on page in Pin Note mode
+  const handlePageClick = async (e: React.MouseEvent<HTMLDivElement>) => {
+    if (toolMode !== "pin" || !pageContainerRef.current) return;
+    // Ignore clicks on existing pins or popovers
+    if ((e.target as HTMLElement).closest("[data-annotation-ui='true']")) {
+      return;
+    }
+
+    const rect = pageContainerRef.current.getBoundingClientRect();
+    const x = Math.min(
+      96,
+      Math.max(4, ((e.clientX - rect.left) / rect.width) * 100)
+    );
+    const y = Math.min(
+      96,
+      Math.max(4, ((e.clientY - rect.top) / rect.height) * 100)
+    );
+
+    const now = new Date().toISOString();
+    const created: PageNote = {
+      id: generateId(),
+      bookId,
+      pageNumber: currentPage,
+      x,
+      y,
+      title: "",
+      content: "",
+      color: "amber",
+      createdAt: now,
+      updatedAt: now,
+    };
+    const saved = await upsertPageNote(created);
+    setPageNotes((prev) =>
+      [...prev, saved].sort((a, b) => a.pageNumber - b.pageNumber)
+    );
+    setActivePinId(saved.id);
+    setPinDraftTitle("");
+    setPinDraftContent("");
+    setPinDraftColor("amber");
+    setActiveTab("notes");
+  };
+
+  const currentBookmark = bookmarks.find((b) => b.pageNumber === currentPage);
+  const currentHighlights = highlights.filter(
+    (h) => h.pageNumber === currentPage
+  );
+  const currentPins = pageNotes.filter((n) => n.pageNumber === currentPage);
+
+  const openBookmarkModal = () => {
+    if (currentBookmark) {
+      setBmTitle(currentBookmark.title);
+      setBmNote(currentBookmark.note);
+      setBmColor(currentBookmark.color);
+    } else {
+      setBmTitle(`Trang ${currentPage}`);
+      setBmNote("");
+      setBmColor("amber");
+    }
+    setBookmarkModalOpen(true);
+  };
+
+  const handleSaveCurrentBookmark = async () => {
+    const now = new Date().toISOString();
+    const bm: Bookmark = currentBookmark
+      ? {
+          ...currentBookmark,
+          title: bmTitle.trim(),
+          note: bmNote.trim(),
+          color: bmColor,
+        }
+      : {
+          id: generateId(),
+          bookId,
+          pageNumber: currentPage,
+          title: bmTitle.trim() || `Trang ${currentPage}`,
+          note: bmNote.trim(),
+          color: bmColor,
+          createdAt: now,
+          updatedAt: now,
+        };
+    const saved = await upsertBookmark(bm);
+    setBookmarks((prev) => {
+      const others = prev.filter((b) => b.id !== saved.id);
+      return [...others, saved].sort((a, b) => a.pageNumber - b.pageNumber);
+    });
+    setBookmarkModalOpen(false);
+    setActiveTab("bookmarks");
+  };
+
+  const handleExportAnnotations = () => {
+    if (!book) return;
+    const payload: BookAnnotationsExport = {
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      bookTitle: book.title,
+      currentPage,
+      bookmarks,
+      highlights,
+      pageNotes,
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], {
+      type: "application/json",
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${book.title.replace(/[^a-zA-Z0-9_-]/g, "_")}_notes.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  if (loading) {
+    return (
+      <div className="min-h-screen flex items-center justify-center gap-2 text-stone-600 text-sm">
+        <Loader2 className="w-5 h-5 animate-spin text-amber-700" />
+        <span>Đang tải sách...</span>
+      </div>
+    );
+  }
+
+  if (error || !book) {
+    return (
+      <div className="min-h-screen flex flex-col items-center justify-center gap-4 p-6 text-center">
+        <p className="text-rose-700 font-medium">
+          {error ?? "Không tìm thấy sách."}
+        </p>
+        <Link
+          href="/"
+          className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-stone-900 text-white text-sm"
+        >
+          <ArrowLeft className="w-4 h-4" />
+          Quay lại Tủ sách
+        </Link>
+      </div>
+    );
+  }
+
+  const activePin = currentPins.find((p) => p.id === activePinId) || null;
+  const activeHighlight =
+    currentHighlights.find((h) => h.id === activeHighlightId) || null;
+
+  return (
+    <div className="h-[100dvh] flex flex-col bg-stone-100 overflow-hidden">
+      {/* Top Toolbar */}
+      <header className="h-12 sm:h-14 bg-white border-b border-stone-200 px-2.5 sm:px-4 flex items-center justify-between gap-2 shrink-0 z-30">
+        {/* Left: Back & Title */}
+        <div className="flex items-center gap-1.5 sm:gap-2.5 min-w-0 flex-1 md:flex-initial">
+          <Link
+            href="/"
+            className="p-1.5 sm:p-2 rounded-lg text-stone-600 hover:text-stone-900 hover:bg-stone-100 transition shrink-0"
+            title="Quay lại Tủ sách"
+          >
+            <ArrowLeft className="w-4 h-4" />
+          </Link>
+          <h1 className="font-semibold text-xs sm:text-sm text-stone-900 truncate max-w-[180px] sm:max-w-[260px]">
+            {book.title}
+          </h1>
+        </div>
+
+        {/* Center: Page Nav + Zoom (Desktop/Tablet) */}
+        <div className="hidden md:flex items-center gap-1.5 sm:gap-2">
+          <button
+            type="button"
+            disabled={currentPage <= 1}
+            onClick={() => goToPage(currentPage - 1)}
+            className="p-1.5 rounded-lg border border-stone-200 bg-white hover:bg-stone-50 disabled:opacity-40 cursor-pointer"
+            title="Trang trước (←)"
+          >
+            <ChevronLeft className="w-4 h-4" />
+          </button>
+
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              const num = parseInt(pageInput, 10);
+              if (!Number.isNaN(num)) goToPage(num);
+            }}
+            className="flex items-center gap-1 text-xs text-stone-600"
+          >
+            <input
+              type="text"
+              inputMode="numeric"
+              value={pageInput}
+              onChange={(e) => setPageInput(e.target.value)}
+              onBlur={() => {
+                const num = parseInt(pageInput, 10);
+                if (!Number.isNaN(num)) goToPage(num);
+                else setPageInput(String(currentPage));
+              }}
+              className="w-12 text-center py-1 rounded-md border border-stone-300 bg-white font-semibold text-stone-900 focus:outline-none focus:ring-2 focus:ring-amber-500"
+            />
+            <span>/ {totalPages}</span>
+          </form>
+
+          <button
+            type="button"
+            disabled={currentPage >= totalPages}
+            onClick={() => goToPage(currentPage + 1)}
+            className="p-1.5 rounded-lg border border-stone-200 bg-white hover:bg-stone-50 disabled:opacity-40 cursor-pointer"
+            title="Trang tiếp theo (→)"
+          >
+            <ChevronRight className="w-4 h-4" />
+          </button>
+
+          <div className="hidden md:flex items-center gap-1 ml-2 pl-2 border-l border-stone-200">
+            <button
+              type="button"
+              onClick={() => setScale((s) => Math.max(0.4, +(s - 0.15).toFixed(2)))}
+              className="p-1.5 rounded-lg hover:bg-stone-100 text-stone-600 cursor-pointer"
+              title="Thu nhỏ"
+            >
+              <ZoomOut className="w-4 h-4" />
+            </button>
+            <span className="text-xs font-medium text-stone-700 w-11 text-center">
+              {Math.round(scale * 100)}%
+            </span>
+            <button
+              type="button"
+              onClick={() => setScale((s) => Math.min(2.2, +(s + 0.15).toFixed(2)))}
+              className="p-1.5 rounded-lg hover:bg-stone-100 text-stone-600 cursor-pointer"
+              title="Phóng to"
+            >
+              <ZoomIn className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+
+        {/* Right: Modes & Actions */}
+        <div className="flex items-center gap-1.5 shrink-0">
+          <div className="hidden md:flex items-center rounded-lg border border-stone-200 bg-stone-50 p-0.5">
+            <button
+              type="button"
+              onClick={() => setToolMode("select")}
+              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium transition cursor-pointer ${
+                toolMode === "select"
+                  ? "bg-white text-amber-800 shadow-xs"
+                  : "text-stone-600 hover:text-stone-900"
+              }`}
+              title="Bôi đen cụm từ để Highlight + Note"
+            >
+              <Highlighter className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Highlight</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setToolMode("pin");
+                setPendingSelection(null);
+              }}
+              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium transition cursor-pointer ${
+                toolMode === "pin"
+                  ? "bg-amber-700 text-white shadow-xs"
+                  : "text-stone-600 hover:text-stone-900"
+              }`}
+              title="Click lên trang để ghim Note theo vị trí chính xác"
+            >
+              <MapPin className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Ghim Note</span>
+            </button>
+          </div>
+
+          <button
+            type="button"
+            onClick={openBookmarkModal}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition cursor-pointer ${
+              currentBookmark
+                ? "bg-amber-50 border-amber-300 text-amber-800"
+                : "bg-white border-stone-200 text-stone-700 hover:bg-stone-50"
+            }`}
+            title="Đánh dấu trang này kèm ghi chú"
+          >
+            <BookmarkIcon
+              className={`w-3.5 h-3.5 ${
+                currentBookmark ? "fill-amber-500 text-amber-600" : ""
+              }`}
+            />
+            <span className="hidden md:inline">
+              {currentBookmark ? "Đã đánh dấu" : "Đánh dấu"}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleExportAnnotations}
+            className="p-2 rounded-lg border border-stone-200 bg-white text-stone-600 hover:text-stone-900 hover:bg-stone-50 cursor-pointer"
+            title="Xuất toàn bộ ghi chú (.json)"
+          >
+            <Download className="w-4 h-4" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setSidebarOpen((v) => !v)}
+            className="p-2 rounded-lg border border-stone-200 bg-white text-stone-600 hover:text-stone-900 hover:bg-stone-50 cursor-pointer"
+            title={sidebarOpen ? "Ẩn bảng ghi chú" : "Hiện bảng ghi chú"}
+          >
+            {sidebarOpen ? (
+              <PanelRightClose className="w-4 h-4" />
+            ) : (
+              <PanelRightOpen className="w-4 h-4" />
+            )}
+          </button>
+        </div>
+      </header>
+
+      {/* Main Split Area */}
+      <div className="flex-1 flex min-h-0 min-w-0 overflow-hidden relative">
+        {/* PDF Viewport */}
+        <div className="flex-1 min-w-0 overflow-auto p-2.5 sm:p-6 md:p-8 flex justify-center items-start relative">
+          {toolMode === "pin" && (
+            <div className="fixed bottom-16 md:bottom-5 left-1/2 -translate-x-1/2 z-30 px-3 py-1.5 rounded-full bg-stone-900/90 text-white text-[11px] sm:text-xs shadow-lg pointer-events-none whitespace-nowrap">
+              Chạm vào vị trí bất kỳ trên trang để ghim Note
+            </div>
+          )}
+
+          <div
+            ref={pageContainerRef}
+            onMouseUp={handleMouseUp}
+            onTouchEnd={() => setTimeout(handleMouseUp, 80)}
+            onClick={(e) => void handlePageClick(e)}
+            className={`relative bg-white shadow-xl border border-stone-200 select-none ${
+              toolMode === "pin" ? "cursor-crosshair" : ""
+            }`}
+          >
+            {/* Bookmark ribbon indicator on top-right of page */}
+            {currentBookmark && (
+              <button
+                type="button"
+                data-annotation-ui="true"
+                onClick={openBookmarkModal}
+                title={currentBookmark.note || currentBookmark.title}
+                className="absolute -top-1 right-6 z-20 text-amber-500 drop-shadow cursor-pointer"
+              >
+                <BookmarkIcon className="w-7 h-7 fill-amber-500" />
+              </button>
+            )}
+
+            {/* PDF Canvas */}
+            <canvas ref={canvasRef} className="block" />
+
+            {/* Highlight Overlays (percentage-based, zoom invariant) */}
+            <div className="absolute inset-0 pointer-events-none z-[1]">
+              {currentHighlights.map((hl) =>
+                hl.rects.map((r, idx) => (
+                  <div
+                    key={`${hl.id}-${idx}`}
+                    data-annotation-ui="true"
+                    data-highlight-id={idx === 0 ? hl.id : undefined}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setActiveHighlightId(
+                        activeHighlightId === hl.id ? null : hl.id
+                      );
+                      setPendingSelection(null);
+                      setActivePinId(null);
+                    }}
+                    style={{
+                      left: `${r.x}%`,
+                      top: `${r.y}%`,
+                      width: `${r.width}%`,
+                      height: `${r.height}%`,
+                    }}
+                    className={`absolute pointer-events-auto cursor-pointer rounded-[2px] mix-blend-multiply transition-all duration-200 ${
+                      activeHighlightId === hl.id
+                        ? HIGHLIGHT_ACTIVE_BG_CLASSES[hl.color]
+                        : HIGHLIGHT_BG_CLASSES[hl.color]
+                    }`}
+                    title={hl.note || hl.text}
+                  />
+                ))
+              )}
+            </div>
+
+            {/* PDF.js Text Layer */}
+            <div
+              ref={textLayerRef}
+              className={`pdf-text-layer ${
+                toolMode === "pin" ? "pointer-events-none" : ""
+              }`}
+            />
+
+            {/* Pinned Page Notes (exact x%, y% position) */}
+            <div className="absolute inset-0 pointer-events-none z-10">
+              {currentPins.map((pin) => {
+                const isSelected = activePinId === pin.id;
+                return (
+                  <button
+                    key={pin.id}
+                    type="button"
+                    data-annotation-ui="true"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (isSelected) {
+                        setActivePinId(null);
+                      } else {
+                        setActivePinId(pin.id);
+                        setPinDraftTitle(pin.title);
+                        setPinDraftContent(pin.content);
+                        setPinDraftColor(pin.color);
+                        setPendingSelection(null);
+                        setActiveHighlightId(null);
+                      }
+                    }}
+                    style={{
+                      left: `${pin.x}%`,
+                      top: `${pin.y}%`,
+                    }}
+                    className={`absolute -translate-x-1/2 -translate-y-1/2 pointer-events-auto w-7 h-7 rounded-full border-2 shadow-md flex items-center justify-center transition hover:scale-110 cursor-pointer ${
+                      PIN_COLOR_CLASSES[pin.color] || PIN_COLOR_CLASSES.amber
+                    } ${isSelected ? "scale-115 ring-4 ring-amber-300/60" : ""}`}
+                    title={pin.title || pin.content || "Ghi chú đính vị trí"}
+                  >
+                    <MapPin className="w-3.5 h-3.5" />
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Floating Popover: New Highlight + Explanation */}
+            {pendingSelection && (
+              <div
+                data-annotation-ui="true"
+                style={{
+                  left: `${Math.min(25, Math.max(4, pendingSelection.anchorX))}%`,
+                  top: `${pendingSelection.anchorY}%`,
+                }}
+                className="absolute z-30 w-64 sm:w-72 max-w-[calc(100vw-1.5rem)] rounded-xl border border-stone-200 bg-white shadow-2xl p-3 space-y-2.5"
+              >
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold text-stone-800">
+                    Highlight &amp; Giải thích
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setPendingSelection(null)}
+                    className="p-0.5 text-stone-400 hover:text-stone-700 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+
+                <p className="text-[11px] text-stone-500 italic line-clamp-2 border-l-2 border-amber-400 pl-2">
+                  &ldquo;{pendingSelection.text}&rdquo;
+                </p>
+
+                <div className="flex items-center gap-1.5">
+                  {(
+                    ["yellow", "green", "blue", "pink", "purple"] as HighlightColor[]
+                  ).map((c) => (
+                    <button
+                      key={c}
+                      type="button"
+                      onClick={() => setHlColor(c)}
+                      className={`w-5 h-5 rounded-full border cursor-pointer ${
+                        c === "yellow"
+                          ? "bg-yellow-300"
+                          : c === "green"
+                          ? "bg-emerald-300"
+                          : c === "blue"
+                          ? "bg-sky-300"
+                          : c === "pink"
+                          ? "bg-pink-300"
+                          : "bg-purple-300"
+                      } ${
+                        hlColor === c
+                          ? "ring-2 ring-stone-900 ring-offset-1"
+                          : "border-stone-300"
+                      }`}
+                    />
+                  ))}
+                </div>
+
+                <textarea
+                  value={hlNote}
+                  onChange={(e) => setHlNote(e.target.value)}
+                  placeholder="Viết giải thích hoặc ghi chú cho cụm từ này..."
+                  rows={2}
+                  autoFocus
+                  className="w-full px-2.5 py-1.5 rounded-lg border border-stone-300 text-xs focus:outline-none focus:ring-2 focus:ring-amber-500"
+                />
+
+                <div className="flex justify-end gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setPendingSelection(null)}
+                    className="px-2.5 py-1 rounded-lg text-xs text-stone-600 hover:bg-stone-100 cursor-pointer"
+                  >
+                    Huỷ
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleSaveNewHighlight()}
+                    className="px-3 py-1 rounded-lg bg-amber-700 hover:bg-amber-800 text-white text-xs font-medium cursor-pointer"
+                  >
+                    Lưu Highlight
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Floating Popover: Inspect Existing Highlight */}
+            {activeHighlight && activeHighlight.rects[0] && (
+              <div
+                data-annotation-ui="true"
+                style={{
+                  left: `${Math.min(30, Math.max(4, activeHighlight.rects[0].x))}%`,
+                  top: `${Math.min(
+                    82,
+                    activeHighlight.rects[0].y +
+                      activeHighlight.rects[0].height +
+                      1.5
+                  )}%`,
+                }}
+                className="absolute z-30 w-64 sm:w-72 max-w-[calc(100vw-1.5rem)] rounded-xl border border-stone-200 bg-white shadow-2xl p-3 space-y-2"
+              >
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold text-stone-800">
+                    Giải thích cụm từ
+                  </span>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await deleteHighlight(activeHighlight.id);
+                        setHighlights((prev) =>
+                          prev.filter((h) => h.id !== activeHighlight.id)
+                        );
+                        setActiveHighlightId(null);
+                      }}
+                      className="p-1 text-stone-400 hover:text-rose-600 cursor-pointer"
+                      title="Xoá highlight"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setActiveHighlightId(null)}
+                      className="p-1 text-stone-400 hover:text-stone-700 cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+                <p className="text-[11px] italic text-stone-500 border-l-2 border-amber-400 pl-2">
+                  &ldquo;{activeHighlight.text}&rdquo;
+                </p>
+                <p className="text-xs text-stone-800 whitespace-pre-wrap">
+                  {activeHighlight.note || "Chưa có giải thích."}
+                </p>
+              </div>
+            )}
+
+            {/* Floating Popover: Edit Pinned Note at exact position */}
+            {activePin && (
+              <div
+                data-annotation-ui="true"
+                style={{
+                  left: `${Math.min(30, Math.max(4, activePin.x))}%`,
+                  top: `${Math.min(78, activePin.y + 3)}%`,
+                }}
+                className="absolute z-30 w-64 sm:w-72 max-w-[calc(100vw-1.5rem)] rounded-xl border border-stone-200 bg-white shadow-2xl p-3 space-y-2.5"
+              >
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold text-stone-800 inline-flex items-center gap-1">
+                    <MapPin className="w-3.5 h-3.5 text-amber-700" />
+                    Ghim Note ({Math.round(activePin.x)}%,{" "}
+                    {Math.round(activePin.y)}%)
+                  </span>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await deletePageNote(activePin.id);
+                        setPageNotes((prev) =>
+                          prev.filter((n) => n.id !== activePin.id)
+                        );
+                        setActivePinId(null);
+                      }}
+                      className="p-1 text-stone-400 hover:text-rose-600 cursor-pointer"
+                      title="Xoá ghim"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setActivePinId(null)}
+                      className="p-1 text-stone-400 hover:text-stone-700 cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  {(["amber", "sky", "emerald", "rose"] as NoteColor[]).map(
+                    (c) => (
+                      <button
+                        key={c}
+                        type="button"
+                        onClick={() => setPinDraftColor(c)}
+                        className={`w-5 h-5 rounded-full border cursor-pointer ${
+                          c === "amber"
+                            ? "bg-amber-500"
+                            : c === "sky"
+                            ? "bg-sky-500"
+                            : c === "emerald"
+                            ? "bg-emerald-500"
+                            : "bg-rose-500"
+                        } ${
+                          pinDraftColor === c
+                            ? "ring-2 ring-stone-900 ring-offset-1"
+                            : "border-stone-300"
+                        }`}
+                      />
+                    )
+                  )}
+                </div>
+
+                <input
+                  type="text"
+                  value={pinDraftTitle}
+                  onChange={(e) => setPinDraftTitle(e.target.value)}
+                  placeholder="Tiêu đề ghi chú..."
+                  className="w-full px-2.5 py-1.5 rounded-lg border border-stone-300 text-xs font-medium focus:outline-none focus:ring-2 focus:ring-amber-500"
+                />
+                <textarea
+                  value={pinDraftContent}
+                  onChange={(e) => setPinDraftContent(e.target.value)}
+                  placeholder="Nội dung ghi chú toàn trang tại vị trí này..."
+                  rows={3}
+                  autoFocus
+                  className="w-full px-2.5 py-1.5 rounded-lg border border-stone-300 text-xs focus:outline-none focus:ring-2 focus:ring-amber-500"
+                />
+
+                <div className="flex justify-end gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setActivePinId(null)}
+                    className="px-2.5 py-1 rounded-lg text-xs text-stone-600 hover:bg-stone-100 cursor-pointer"
+                  >
+                    Đóng
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const saved = await upsertPageNote({
+                        ...activePin,
+                        title: pinDraftTitle.trim(),
+                        content: pinDraftContent.trim(),
+                        color: pinDraftColor,
+                      });
+                      setPageNotes((prev) =>
+                        prev.map((n) => (n.id === saved.id ? saved : n))
+                      );
+                      setActivePinId(null);
+                    }}
+                    className="px-3 py-1 rounded-lg bg-amber-700 hover:bg-amber-800 text-white text-xs font-medium cursor-pointer"
+                  >
+                    Lưu Note
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {rendering && (
+              <div className="absolute top-3 left-3 z-20 px-2 py-1 rounded-md bg-white/90 border border-stone-200 text-[11px] text-stone-600 flex items-center gap-1.5 shadow-xs">
+                <Loader2 className="w-3 h-3 animate-spin" />
+                Đang tải trang...
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Right Sidebar (Drawer on mobile, docked on lg+) */}
+        {sidebarOpen && (
+          <>
+            <div
+              onClick={() => setSidebarOpen(false)}
+              className="lg:hidden fixed inset-0 z-30 bg-black/40"
+            />
+            <AnnotationSidebar
+              activeTab={activeTab}
+              onTabChange={setActiveTab}
+              currentPage={currentPage}
+              activeHighlightId={activeHighlightId}
+              bookmarks={bookmarks}
+              highlights={highlights}
+              pageNotes={pageNotes}
+              onGoToPage={(p) => {
+                goToPage(p);
+                if (typeof window !== "undefined" && window.innerWidth < 1024) {
+                  setSidebarOpen(false);
+                }
+              }}
+              onSelectHighlight={(hl) => {
+                if (hl.pageNumber !== currentPage) {
+                  goToPage(hl.pageNumber);
+                }
+                setPendingSelection(null);
+                setActivePinId(null);
+                setActiveHighlightId(hl.id);
+                if (typeof window !== "undefined" && window.innerWidth < 1024) {
+                  setSidebarOpen(false);
+                }
+                setTimeout(() => {
+                  const el = pageContainerRef.current?.querySelector(
+                    `[data-highlight-id="${hl.id}"]`
+                  );
+                  el?.scrollIntoView({ behavior: "smooth", block: "center" });
+                }, 120);
+              }}
+              onCloseMobile={() => setSidebarOpen(false)}
+            onSaveBookmark={async (bm) => {
+              const saved = await upsertBookmark(bm);
+              setBookmarks((prev) =>
+                prev.map((b) => (b.id === saved.id ? saved : b))
+              );
+            }}
+            onDeleteBookmark={async (id) => {
+              await deleteBookmark(id);
+              setBookmarks((prev) => prev.filter((b) => b.id !== id));
+            }}
+            onSaveHighlight={async (hl) => {
+              const saved = await upsertHighlight(hl);
+              setHighlights((prev) =>
+                prev.map((h) => (h.id === saved.id ? saved : h))
+              );
+            }}
+            onDeleteHighlight={async (id) => {
+              await deleteHighlight(id);
+              setHighlights((prev) => prev.filter((h) => h.id !== id));
+            }}
+            onSavePageNote={async (pn) => {
+              const saved = await upsertPageNote(pn);
+              setPageNotes((prev) =>
+                prev.map((n) => (n.id === saved.id ? saved : n))
+              );
+            }}
+            onDeletePageNote={async (id) => {
+              await deletePageNote(id);
+              setPageNotes((prev) => prev.filter((n) => n.id !== id));
+            }}
+          />
+          </>
+        )}
+      </div>
+
+      {/* Mobile Bottom Controls Bar */}
+      <div className="md:hidden h-13 bg-white border-t border-stone-200 px-2.5 flex items-center justify-between gap-2 shrink-0 z-20">
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            disabled={currentPage <= 1}
+            onClick={() => goToPage(currentPage - 1)}
+            className="p-2 rounded-lg border border-stone-200 bg-white active:bg-stone-100 disabled:opacity-40"
+            title="Trang trước"
+          >
+            <ChevronLeft className="w-4 h-4" />
+          </button>
+
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              const num = parseInt(pageInput, 10);
+              if (!Number.isNaN(num)) goToPage(num);
+            }}
+            className="flex items-center gap-1 text-xs text-stone-600"
+          >
+            <input
+              type="text"
+              inputMode="numeric"
+              value={pageInput}
+              onChange={(e) => setPageInput(e.target.value)}
+              onBlur={() => {
+                const num = parseInt(pageInput, 10);
+                if (!Number.isNaN(num)) goToPage(num);
+                else setPageInput(String(currentPage));
+              }}
+              className="w-10 text-center py-1 rounded-md border border-stone-300 bg-white font-semibold text-stone-900 text-xs"
+            />
+            <span className="text-[11px]">/{totalPages}</span>
+          </form>
+
+          <button
+            type="button"
+            disabled={currentPage >= totalPages}
+            onClick={() => goToPage(currentPage + 1)}
+            className="p-2 rounded-lg border border-stone-200 bg-white active:bg-stone-100 disabled:opacity-40"
+            title="Trang tiếp"
+          >
+            <ChevronRight className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() => setScale((s) => Math.max(0.4, +(s - 0.1).toFixed(2)))}
+            className="p-1.5 rounded-lg border border-stone-200 text-stone-600"
+            title="Thu nhỏ"
+          >
+            <ZoomOut className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setScale((s) => Math.min(2.2, +(s + 0.1).toFixed(2)))}
+            className="p-1.5 rounded-lg border border-stone-200 text-stone-600"
+            title="Phóng to"
+          >
+            <ZoomIn className="w-3.5 h-3.5" />
+          </button>
+        </div>
+
+        <div className="flex items-center rounded-lg border border-stone-200 bg-stone-50 p-0.5">
+          <button
+            type="button"
+            onClick={() => setToolMode("select")}
+            className={`p-1.5 rounded-md ${
+              toolMode === "select"
+                ? "bg-white text-amber-800 shadow-xs"
+                : "text-stone-600"
+            }`}
+            title="Highlight"
+          >
+            <Highlighter className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setToolMode("pin");
+              setPendingSelection(null);
+            }}
+            className={`p-1.5 rounded-md ${
+              toolMode === "pin"
+                ? "bg-amber-700 text-white shadow-xs"
+                : "text-stone-600"
+            }`}
+            title="Ghim Note"
+          >
+            <MapPin className="w-4 h-4" />
+          </button>
+        </div>
+      </div>
+
+      {/* Bookmark Modal */}
+      {bookmarkModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4">
+          <div className="w-full max-w-md rounded-2xl bg-white border border-stone-200 shadow-2xl p-5 space-y-4">
+            <div className="flex items-center justify-between">
+              <h2 className="font-semibold text-stone-900 flex items-center gap-2 text-sm">
+                <BookmarkIcon className="w-4 h-4 text-amber-600" />
+                Thẻ đánh dấu — Trang {currentPage}
+              </h2>
+              <button
+                type="button"
+                onClick={() => setBookmarkModalOpen(false)}
+                className="p-1 text-stone-400 hover:text-stone-700 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex items-center gap-2">
+              {(["amber", "sky", "emerald", "rose"] as NoteColor[]).map((c) => (
+                <button
+                  key={c}
+                  type="button"
+                  onClick={() => setBmColor(c)}
+                  className={`w-6 h-6 rounded-full border cursor-pointer ${
+                    c === "amber"
+                      ? "bg-amber-500"
+                      : c === "sky"
+                      ? "bg-sky-500"
+                      : c === "emerald"
+                      ? "bg-emerald-500"
+                      : "bg-rose-500"
+                  } ${
+                    bmColor === c
+                      ? "ring-2 ring-stone-900 ring-offset-2"
+                      : "border-stone-300"
+                  }`}
+                />
+              ))}
+            </div>
+
+            <div className="space-y-2">
+              <input
+                type="text"
+                value={bmTitle}
+                onChange={(e) => setBmTitle(e.target.value)}
+                placeholder="Tiêu đề thẻ đánh dấu..."
+                className="w-full px-3 py-2 rounded-xl border border-stone-300 text-sm focus:outline-none focus:ring-2 focus:ring-amber-500"
+              />
+              <textarea
+                value={bmNote}
+                onChange={(e) => setBmNote(e.target.value)}
+                placeholder="Ghi chú trực tiếp trên thẻ đánh dấu..."
+                rows={4}
+                autoFocus
+                className="w-full px-3 py-2 rounded-xl border border-stone-300 text-sm focus:outline-none focus:ring-2 focus:ring-amber-500"
+              />
+            </div>
+
+            <div className="flex items-center justify-between pt-1">
+              {currentBookmark ? (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await deleteBookmark(currentBookmark.id);
+                    setBookmarks((prev) =>
+                      prev.filter((b) => b.id !== currentBookmark.id)
+                    );
+                    setBookmarkModalOpen(false);
+                  }}
+                  className="text-xs text-rose-600 hover:underline cursor-pointer"
+                >
+                  Xoá thẻ này
+                </button>
+              ) : (
+                <span />
+              )}
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setBookmarkModalOpen(false)}
+                  className="px-3.5 py-2 rounded-xl text-xs font-medium text-stone-600 hover:bg-stone-100 cursor-pointer"
+                >
+                  Huỷ
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleSaveCurrentBookmark()}
+                  className="px-4 py-2 rounded-xl bg-amber-700 hover:bg-amber-800 text-white text-xs font-medium cursor-pointer"
+                >
+                  Lưu thẻ đánh dấu
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
