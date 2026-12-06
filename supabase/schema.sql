@@ -19,10 +19,13 @@ create table if not exists public.books (
   file_size bigint not null default 0,
   total_pages integer not null default 0,
   current_page integer not null default 1,
+  notebook text not null default '',
   storage_path text,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
+
+alter table public.books add column if not exists notebook text not null default '';
 
 -- 3. Bookmarks table (with note on each bookmark tag)
 create table if not exists public.bookmarks (

@@ -5,6 +5,8 @@ import {
   Bookmark as BookmarkIcon,
   Highlighter,
   MapPin,
+  NotebookPen,
+  Pencil,
   Trash2,
   Check,
   Edit3,
@@ -18,7 +20,7 @@ import type {
   PageNote,
 } from "@/types/book";
 
-export type SidebarTab = "bookmarks" | "highlights" | "notes";
+export type SidebarTab = "bookmarks" | "highlights" | "notes" | "notebook";
 
 interface AnnotationSidebarProps {
   activeTab: SidebarTab;
@@ -28,6 +30,7 @@ interface AnnotationSidebarProps {
   bookmarks: Bookmark[];
   highlights: Highlight[];
   pageNotes: PageNote[];
+  notebook: string;
   onGoToPage: (page: number) => void;
   onSelectHighlight?: (hl: Highlight) => void;
   onSaveBookmark: (bm: Bookmark) => Promise<void>;
@@ -36,6 +39,7 @@ interface AnnotationSidebarProps {
   onDeleteHighlight: (id: string) => Promise<void>;
   onSavePageNote: (note: PageNote) => Promise<void>;
   onDeletePageNote: (id: string) => Promise<void>;
+  onSaveNotebook: (content: string) => Promise<void>;
   onCloseMobile?: () => void;
 }
 
@@ -62,6 +66,7 @@ export default function AnnotationSidebar({
   bookmarks,
   highlights,
   pageNotes,
+  notebook,
   onGoToPage,
   onSelectHighlight,
   onSaveBookmark,
@@ -70,11 +75,15 @@ export default function AnnotationSidebar({
   onDeleteHighlight,
   onSavePageNote,
   onDeletePageNote,
+  onSaveNotebook,
   onCloseMobile,
 }: AnnotationSidebarProps) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draftTitle, setDraftTitle] = useState("");
   const [draftText, setDraftText] = useState("");
+  const [isEditingNotebook, setIsEditingNotebook] = useState(false);
+  const [notebookDraft, setNotebookDraft] = useState(notebook);
+  const [savingNotebook, setSavingNotebook] = useState(false);
 
   const startEdit = (id: string, title: string, text: string) => {
     setEditingId(id);
@@ -102,44 +111,60 @@ export default function AnnotationSidebar({
       </div>
 
       {/* Tabs */}
-      <div className="grid grid-cols-3 border-b border-stone-200 bg-stone-50/80 p-1 gap-1">
+      <div className="grid grid-cols-4 border-b border-stone-200 bg-stone-50/80 p-1 gap-1">
         <button
           type="button"
           onClick={() => onTabChange("bookmarks")}
-          className={`flex items-center justify-center gap-1.5 py-2 px-2 rounded-lg text-xs font-medium transition cursor-pointer ${
+          className={`flex flex-col sm:flex-row items-center justify-center gap-1 py-1.5 px-1 rounded-lg text-[11px] font-medium transition cursor-pointer ${
             activeTab === "bookmarks"
               ? "bg-white text-amber-800 shadow-xs border border-stone-200"
               : "text-stone-600 hover:text-stone-900"
           }`}
         >
-          <BookmarkIcon className="w-3.5 h-3.5" />
-          <span>Đánh dấu ({bookmarks.length})</span>
+          <BookmarkIcon className="w-3.5 h-3.5 shrink-0" />
+          <span className="truncate">Thẻ ({bookmarks.length})</span>
         </button>
 
         <button
           type="button"
           onClick={() => onTabChange("highlights")}
-          className={`flex items-center justify-center gap-1.5 py-2 px-2 rounded-lg text-xs font-medium transition cursor-pointer ${
+          className={`flex flex-col sm:flex-row items-center justify-center gap-1 py-1.5 px-1 rounded-lg text-[11px] font-medium transition cursor-pointer ${
             activeTab === "highlights"
               ? "bg-white text-amber-800 shadow-xs border border-stone-200"
               : "text-stone-600 hover:text-stone-900"
           }`}
         >
-          <Highlighter className="w-3.5 h-3.5" />
-          <span>Highlight ({highlights.length})</span>
+          <Highlighter className="w-3.5 h-3.5 shrink-0" />
+          <span className="truncate">HL ({highlights.length})</span>
         </button>
 
         <button
           type="button"
           onClick={() => onTabChange("notes")}
-          className={`flex items-center justify-center gap-1.5 py-2 px-2 rounded-lg text-xs font-medium transition cursor-pointer ${
+          className={`flex flex-col sm:flex-row items-center justify-center gap-1 py-1.5 px-1 rounded-lg text-[11px] font-medium transition cursor-pointer ${
             activeTab === "notes"
               ? "bg-white text-amber-800 shadow-xs border border-stone-200"
               : "text-stone-600 hover:text-stone-900"
           }`}
         >
-          <MapPin className="w-3.5 h-3.5" />
-          <span>Ghim ({pageNotes.length})</span>
+          <MapPin className="w-3.5 h-3.5 shrink-0" />
+          <span className="truncate">Ghim ({pageNotes.length})</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            setIsEditingNotebook(false);
+            onTabChange("notebook");
+          }}
+          className={`flex flex-col sm:flex-row items-center justify-center gap-1 py-1.5 px-1 rounded-lg text-[11px] font-medium transition cursor-pointer ${
+            activeTab === "notebook"
+              ? "bg-white text-amber-800 shadow-xs border border-stone-200"
+              : "text-stone-600 hover:text-stone-900"
+          }`}
+        >
+          <NotebookPen className="w-3.5 h-3.5 shrink-0" />
+          <span className="truncate">Vở ghi</span>
         </button>
       </div>
 
@@ -521,6 +546,105 @@ export default function AnnotationSidebar({
               })
             )}
           </>
+        )}
+
+        {activeTab === "notebook" && (
+          <div className="flex flex-col h-full space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <NotebookPen className="w-4 h-4 text-amber-700" />
+                <span className="text-xs font-semibold text-stone-900">
+                  Vở ghi cuốn sách
+                </span>
+                <span
+                  className={`px-2 py-0.5 rounded-full text-[10px] font-medium ${
+                    isEditingNotebook
+                      ? "bg-amber-100 text-amber-800"
+                      : "bg-stone-100 text-stone-600"
+                  }`}
+                >
+                  {isEditingNotebook ? "Đang sửa" : "Chế độ đọc"}
+                </span>
+              </div>
+
+              {!isEditingNotebook && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setNotebookDraft(notebook);
+                    setIsEditingNotebook(true);
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-stone-200 bg-white hover:bg-amber-50 hover:border-amber-300 text-stone-700 hover:text-amber-800 text-xs font-medium transition cursor-pointer"
+                  title="Chỉnh sửa vở ghi"
+                >
+                  <Pencil className="w-3.5 h-3.5" />
+                  <span>Sửa</span>
+                </button>
+              )}
+            </div>
+
+            {isEditingNotebook ? (
+              <div className="flex-1 flex flex-col gap-2.5">
+                <textarea
+                  value={notebookDraft}
+                  onChange={(e) => setNotebookDraft(e.target.value)}
+                  placeholder="Ghi lại những ý chính, bài học hoặc suy ngẫm của bạn về cuốn sách này..."
+                  autoFocus
+                  className="flex-1 min-h-[280px] w-full p-3 rounded-xl border border-amber-300 bg-[#fffdf8] text-sm text-stone-800 leading-relaxed focus:outline-none focus:ring-2 focus:ring-amber-500 resize-none"
+                />
+                <div className="flex items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    disabled={savingNotebook}
+                    onClick={() => {
+                      setNotebookDraft(notebook);
+                      setIsEditingNotebook(false);
+                    }}
+                    className="px-3 py-1.5 rounded-lg text-xs font-medium text-stone-600 hover:bg-stone-100 cursor-pointer"
+                  >
+                    Huỷ
+                  </button>
+                  <button
+                    type="button"
+                    disabled={savingNotebook}
+                    onClick={async () => {
+                      try {
+                        setSavingNotebook(true);
+                        await onSaveNotebook(notebookDraft);
+                        setIsEditingNotebook(false);
+                      } finally {
+                        setSavingNotebook(false);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-amber-700 hover:bg-amber-800 disabled:opacity-60 text-white text-xs font-medium cursor-pointer"
+                  >
+                    <Check className="w-3.5 h-3.5" />
+                    <span>{savingNotebook ? "Đang lưu..." : "Lưu vở ghi"}</span>
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="flex-1 rounded-xl border border-amber-200/70 bg-[#fffdf8] p-4 overflow-y-auto">
+                {notebook.trim() ? (
+                  <p className="text-sm text-stone-800 whitespace-pre-wrap leading-relaxed">
+                    {notebook}
+                  </p>
+                ) : (
+                  <div className="h-full flex flex-col items-center justify-center text-center py-10 px-3 text-xs text-stone-500 space-y-2">
+                    <NotebookPen className="w-7 h-7 text-stone-300" />
+                    <p>
+                      Chưa có ghi chép nào trong vở ghi của cuốn sách này.
+                    </p>
+                    <p className="text-[11px] text-stone-400">
+                      Nhấn biểu tượng cây bút{" "}
+                      <strong className="text-stone-600">Sửa</strong> ở góc trên
+                      để bắt đầu viết những gì bạn hiểu ra.
+                    </p>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
         )}
       </div>
     </aside>

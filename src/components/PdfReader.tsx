@@ -11,6 +11,7 @@ import {
   Highlighter,
   Loader2,
   MapPin,
+  NotebookPen,
   PanelRightClose,
   PanelRightOpen,
   Trash2,
@@ -39,6 +40,7 @@ import {
   listBookmarks,
   listHighlights,
   listPageNotes,
+  updateBookNotebook,
   updateBookProgress,
   upsertBookmark,
   upsertHighlight,
@@ -95,6 +97,7 @@ export default function PdfReader({ bookId }: { bookId: string }) {
   const [bookmarks, setBookmarks] = useState<Bookmark[]>([]);
   const [highlights, setHighlights] = useState<Highlight[]>([]);
   const [pageNotes, setPageNotes] = useState<PageNote[]>([]);
+  const [notebook, setNotebook] = useState("");
 
   const [toolMode, setToolMode] = useState<ToolMode>("select");
   const [sidebarOpen, setSidebarOpen] = useState(() =>
@@ -148,6 +151,7 @@ export default function PdfReader({ bookId }: { bookId: string }) {
         }
         if (cancelled) return;
         setBook(found);
+        setNotebook(found.notebook ?? "");
 
         const [fileBytes, bmList, hlList, pnList] = await Promise.all([
           getBookFileData(found),
@@ -505,6 +509,7 @@ export default function PdfReader({ bookId }: { bookId: string }) {
       exportedAt: new Date().toISOString(),
       bookTitle: book.title,
       currentPage,
+      notebook,
       bookmarks,
       highlights,
       pageNotes,
@@ -688,6 +693,23 @@ export default function PdfReader({ bookId }: { bookId: string }) {
             <span className="hidden md:inline">
               {currentBookmark ? "Đã đánh dấu" : "Đánh dấu"}
             </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab("notebook");
+              setSidebarOpen(true);
+            }}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition cursor-pointer ${
+              sidebarOpen && activeTab === "notebook"
+                ? "bg-amber-50 border-amber-300 text-amber-800"
+                : "bg-white border-stone-200 text-stone-700 hover:bg-stone-50"
+            }`}
+            title="Mở vở ghi cuốn sách (chế độ đọc)"
+          >
+            <NotebookPen className="w-3.5 h-3.5" />
+            <span className="hidden md:inline">Vở ghi</span>
           </button>
 
           <button
@@ -1097,6 +1119,7 @@ export default function PdfReader({ bookId }: { bookId: string }) {
               bookmarks={bookmarks}
               highlights={highlights}
               pageNotes={pageNotes}
+              notebook={notebook}
               onGoToPage={(p) => {
                 goToPage(p);
                 if (typeof window !== "undefined" && window.innerWidth < 1024) {
@@ -1150,6 +1173,10 @@ export default function PdfReader({ bookId }: { bookId: string }) {
             onDeletePageNote={async (id) => {
               await deletePageNote(id);
               setPageNotes((prev) => prev.filter((n) => n.id !== id));
+            }}
+            onSaveNotebook={async (content) => {
+              await updateBookNotebook(bookId, content);
+              setNotebook(content);
             }}
           />
           </>

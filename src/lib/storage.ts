@@ -32,6 +32,7 @@ interface BookRow {
   file_size: number;
   total_pages: number;
   current_page: number;
+  notebook?: string | null;
   storage_path: string | null;
   created_at: string;
   updated_at: string;
@@ -45,6 +46,7 @@ function mapBookRow(r: BookRow): Book {
     fileSize: r.file_size,
     totalPages: r.total_pages,
     currentPage: r.current_page,
+    notebook: r.notebook ?? "",
     storagePath: r.storage_path ?? undefined,
     createdAt: r.created_at,
     updatedAt: r.updated_at,
@@ -259,6 +261,30 @@ export async function updateBookProgress(
     ...existing,
     currentPage,
     totalPages: totalPages && totalPages > 0 ? totalPages : existing.totalPages,
+    updatedAt: now,
+  });
+}
+
+export async function updateBookNotebook(
+  bookId: string,
+  notebook: string
+): Promise<void> {
+  const now = nowIso();
+  const sb = getSupabaseClient();
+  if (sb) {
+    const { error } = await sb
+      .from("books")
+      .update({ notebook, updated_at: now })
+      .eq("id", bookId);
+    if (error) throw error;
+    return;
+  }
+
+  const existing = await idbGetById<Book>("books", bookId);
+  if (!existing) return;
+  await idbPut<Book>("books", {
+    ...existing,
+    notebook,
     updatedAt: now,
   });
 }

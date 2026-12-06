@@ -19,6 +19,7 @@ export interface Book {
   fileSize: number;
   totalPages: number;
   currentPage: number;
+  notebook?: string;
   storagePath?: string;
   createdAt: string;
   updatedAt: string;
@@ -67,6 +68,7 @@ export interface BookAnnotationsExport {
   exportedAt: string;
   bookTitle: string;
   currentPage: number;
+  notebook?: string;
   bookmarks: Bookmark[];
   highlights: Highlight[];
   pageNotes: PageNote[];
