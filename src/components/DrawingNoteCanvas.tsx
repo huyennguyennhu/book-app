@@ -152,6 +152,7 @@ export default function DrawingNoteCanvas({
 
   const activeStrokeRef = useRef<CanvasStroke | null>(null);
   const isDrawingRef = useRef(false);
+  const lastPointerRef = useRef<CanvasPoint | null>(null);
 
   // Drag / resize state for images in "move" mode
   const dragStateRef = useRef<{
@@ -319,12 +320,19 @@ export default function DrawingNoteCanvas({
 
         const targetW = Math.min(720, Math.max(360, dims.w));
         const targetH = (dims.h / dims.w) * targetW;
+        const anchor = lastPointerRef.current;
+        const posX = anchor
+          ? Math.max(20, Math.min(LOGICAL_WIDTH - targetW - 20, anchor.x - targetW / 2))
+          : 120 + i * 30;
+        const posY = anchor
+          ? Math.max(20, Math.min(LOGICAL_HEIGHT - targetH - 20, anchor.y - targetH / 2))
+          : 120 + i * 30;
 
         newImages.push({
           id: generateId(),
           url,
-          x: 120 + i * 30,
-          y: 120 + i * 30,
+          x: posX,
+          y: posY,
           width: targetW,
           height: targetH,
         });
@@ -335,6 +343,7 @@ export default function DrawingNoteCanvas({
       });
       if (newImages.length > 0) {
         setSelectedImageId(newImages[newImages.length - 1].id);
+        setTool("move");
       }
     } finally {
       setUploadingImage(false);
@@ -398,9 +407,10 @@ export default function DrawingNoteCanvas({
 
   // Handle dragging/resizing images when in "move" mode
   const handleBoardPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const pt = toLogicalPoint(e.clientX, e.clientY);
+    lastPointerRef.current = pt;
     const drag = dragStateRef.current;
     if (!drag) return;
-    const pt = toLogicalPoint(e.clientX, e.clientY);
     const dx = pt.x - drag.startX;
     const dy = pt.y - drag.startY;
 

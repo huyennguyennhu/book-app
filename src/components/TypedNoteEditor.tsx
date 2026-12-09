@@ -1,9 +1,10 @@
 "use client";
 
-import React, { useRef, useState } from "react";
+import React, { useMemo, useRef, useState } from "react";
 import {
   Bold,
   CheckSquare,
+  GripVertical,
   Heading2,
   ImagePlus,
   List,
@@ -11,13 +12,60 @@ import {
   Quote,
   Trash2,
 } from "lucide-react";
-import type { NoteImageItem, StudyNote } from "@/types/note";
-import { generateId } from "@/lib/storage";
+import type { StudyNote } from "@/types/note";
 import { uploadNoteImage } from "@/lib/noteStorage";
 
 interface TypedNoteEditorProps {
   note: StudyNote;
   onChange: (updated: StudyNote) => void;
+}
+
+type Block =
+  | { type: "text"; text: string }
+  | { type: "image"; caption: string; url: string };
+
+const IMAGE_MD_REGEX = /!\[([^\]]*)\]\(([^)]+)\)/g;
+
+function parseBlocks(content: string): Block[] {
+  const blocks: Block[] = [];
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+  IMAGE_MD_REGEX.lastIndex = 0;
+
+  while ((match = IMAGE_MD_REGEX.exec(content)) !== null) {
+    const before = content.slice(lastIndex, match.index);
+    if (before.length > 0 || blocks.length === 0) {
+      blocks.push({ type: "text", text: before.replace(/^\n+|\n+$/g, "") });
+    }
+    blocks.push({
+      type: "image",
+      caption: match[1] || "",
+      url: match[2],
+    });
+    lastIndex = match.index + match[0].length;
+  }
+
+  const tail = content.slice(lastIndex);
+  if (tail.length > 0 || blocks.length === 0) {
+    blocks.push({ type: "text", text: tail.replace(/^\n+/, "") });
+  } else if (blocks[blocks.length - 1]?.type === "image") {
+    blocks.push({ type: "text", text: "" });
+  }
+
+  return blocks;
+}
+
+function serializeBlocks(blocks: Block[]): string {
+  return blocks
+    .map((b) =>
+      b.type === "text" ? b.text : `![${b.caption}](${b.url})`
+    )
+    .filter((part, idx, arr) => {
+      if (part !== "") return true;
+      // Keep single trailing/leading text block if needed
+      return arr.length === 1;
+    })
+    .join("\n\n");
 }
 
 export default function TypedNoteEditor({
@@ -26,30 +74,56 @@ export default function TypedNoteEditor({
 }: TypedNoteEditorProps) {
   const [uploadingImage, setUploadingImage] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
-  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [dragIndex, setDragIndex] = useState<number | null>(null);
+  const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
 
-  const insertSnippet = (prefix: string, suffix = "") => {
-    const el = textareaRef.current;
-    if (!el) return;
-    const start = el.selectionStart;
-    const end = el.selectionEnd;
-    const selected = note.content.slice(start, end);
-    const next =
-      note.content.slice(0, start) +
-      prefix +
-      selected +
-      suffix +
-      note.content.slice(end);
-    onChange({ ...note, content: next });
-    requestAnimationFrame(() => {
-      el.focus();
-      const cursor = start + prefix.length + selected.length + suffix.length;
-      el.setSelectionRange(cursor, cursor);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const activeCursorRef = useRef<{
+    blockIndex: number;
+    start: number;
+    end: number;
+  }>({ blockIndex: 0, start: 0, end: 0 });
+  const textareaRefs = useRef<Map<number, HTMLTextAreaElement>>(new Map());
+
+  const blocks = useMemo(() => parseBlocks(note.content), [note.content]);
+
+  const commitBlocks = (nextBlocks: Block[]) => {
+    onChange({
+      ...note,
+      content: serializeBlocks(nextBlocks),
     });
   };
 
-  const handleImageFiles = async (files: FileList | File[]) => {
+  const insertSnippet = (prefix: string, suffix = "") => {
+    const { blockIndex, start, end } = activeCursorRef.current;
+    const targetIdx =
+      blocks[blockIndex]?.type === "text"
+        ? blockIndex
+        : blocks.findIndex((b) => b.type === "text");
+    if (targetIdx === -1) return;
+
+    const block = blocks[targetIdx];
+    if (block.type !== "text") return;
+
+    const selected = block.text.slice(start, end);
+    const nextText =
+      block.text.slice(0, start) + prefix + selected + suffix + block.text.slice(end);
+    const nextBlocks = blocks.map((b, i) =>
+      i === targetIdx ? { type: "text" as const, text: nextText } : b
+    );
+    commitBlocks(nextBlocks);
+
+    requestAnimationFrame(() => {
+      const el = textareaRefs.current.get(targetIdx);
+      if (el) {
+        el.focus();
+        const cursor = start + prefix.length + selected.length + suffix.length;
+        el.setSelectionRange(cursor, cursor);
+      }
+    });
+  };
+
+  const insertImagesAtCursor = async (files: FileList | File[]) => {
     const imageFiles = Array.from(files).filter((f) =>
       f.type.startsWith("image/")
     );
@@ -58,15 +132,40 @@ export default function TypedNoteEditor({
     try {
       setUploadingImage(true);
       setUploadError(null);
-      const added: NoteImageItem[] = [];
+
+      const uploaded: Block[] = [];
       for (const file of imageFiles) {
         const url = await uploadNoteImage(file, note.id);
-        added.push({ id: generateId(), url, caption: "" });
+        uploaded.push({ type: "image", caption: "", url });
       }
-      onChange({
-        ...note,
-        images: [...note.images, ...added],
+
+      const { blockIndex, start, end } = activeCursorRef.current;
+      const currentBlocks = parseBlocks(note.content);
+      const targetIdx =
+        currentBlocks[blockIndex]?.type === "text"
+          ? blockIndex
+          : Math.max(0, currentBlocks.length - 1);
+
+      const target = currentBlocks[targetIdx];
+      const nextBlocks: Block[] = [];
+
+      currentBlocks.forEach((b, idx) => {
+        if (idx !== targetIdx) {
+          nextBlocks.push(b);
+          return;
+        }
+        if (b.type === "text") {
+          const before = b.text.slice(0, start).trimEnd();
+          const after = b.text.slice(end).trimStart();
+          if (before) nextBlocks.push({ type: "text", text: before });
+          nextBlocks.push(...uploaded);
+          nextBlocks.push({ type: "text", text: after });
+        } else {
+          nextBlocks.push(b, ...uploaded);
+        }
       });
+
+      commitBlocks(nextBlocks);
     } catch (err) {
       setUploadError(
         err instanceof Error ? err.message : "Không thể tải ảnh lên."
@@ -89,8 +188,27 @@ export default function TypedNoteEditor({
       if (file) files.push(file);
     }
     if (files.length > 0) {
-      await handleImageFiles(files);
+      await insertImagesAtCursor(files);
     }
+  };
+
+  const handleDropOnBlock = (targetIdx: number) => {
+    if (dragIndex === null || dragIndex === targetIdx) {
+      setDragIndex(null);
+      setDragOverIndex(null);
+      return;
+    }
+    const next = [...blocks];
+    const [moved] = next.splice(dragIndex, 1);
+    const insertAt = dragIndex < targetIdx ? targetIdx - 1 : targetIdx;
+    next.splice(insertAt, 0, moved);
+    // Ensure a trailing text block exists for typing
+    if (next[next.length - 1]?.type !== "text") {
+      next.push({ type: "text", text: "" });
+    }
+    commitBlocks(next);
+    setDragIndex(null);
+    setDragOverIndex(null);
   };
 
   return (
@@ -148,14 +266,16 @@ export default function TypedNoteEditor({
           disabled={uploadingImage}
           onClick={() => fileInputRef.current?.click()}
           className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-900 text-xs font-medium cursor-pointer disabled:opacity-60"
-          title="Tải ảnh hoặc Ctrl+V dán ảnh trực tiếp"
+          title="Chèn ảnh ngay tại vị trí con trỏ (hoặc Ctrl+V)"
         >
           {uploadingImage ? (
             <Loader2 className="w-3.5 h-3.5 animate-spin" />
           ) : (
             <ImagePlus className="w-3.5 h-3.5" />
           )}
-          <span>{uploadingImage ? "Đang tải ảnh..." : "Chèn ảnh / Ctrl+V"}</span>
+          <span>
+            {uploadingImage ? "Đang tải ảnh..." : "Chèn ảnh / Ctrl+V"}
+          </span>
         </button>
         <input
           ref={fileInputRef}
@@ -164,7 +284,7 @@ export default function TypedNoteEditor({
           multiple
           className="hidden"
           onChange={(e) => {
-            if (e.target.files) void handleImageFiles(e.target.files);
+            if (e.target.files) void insertImagesAtCursor(e.target.files);
           }}
         />
       </div>
@@ -175,72 +295,146 @@ export default function TypedNoteEditor({
         </div>
       )}
 
-      {/* Editor Body */}
-      <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-6">
-        <textarea
-          ref={textareaRef}
-          value={note.content}
-          onChange={(e) => onChange({ ...note, content: e.target.value })}
-          placeholder="Gõ ghi chú bài học của bạn tại đây... (Bạn có thể bấm Ctrl+V để dán ảnh trực tiếp từ clipboard)"
-          className="w-full min-h-[260px] text-sm sm:text-base text-stone-800 leading-relaxed focus:outline-none resize-none placeholder:text-stone-400"
-        />
+      {/* Inline Blocks (Text + Draggable Images) */}
+      <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-3">
+        {blocks.map((block, idx) => {
+          const isDropTarget = dragOverIndex === idx && dragIndex !== idx;
 
-        {/* Uploaded / Pasted Images */}
-        {note.images.length > 0 && (
-          <div className="pt-4 border-t border-stone-200 space-y-3">
-            <p className="text-xs font-semibold text-stone-600 uppercase tracking-wide">
-              Hình ảnh đính kèm ({note.images.length})
-            </p>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              {note.images.map((img) => (
-                <div
-                  key={img.id}
-                  className="group relative rounded-xl border border-stone-200 bg-stone-50 overflow-hidden"
-                >
-                  {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img
-                    src={img.url}
-                    alt={img.caption || "Ảnh ghi chú"}
-                    className="w-full max-h-72 object-contain bg-white"
-                  />
-                  <div className="p-2 flex items-center gap-2 border-t border-stone-200 bg-white">
-                    <input
-                      type="text"
-                      value={img.caption ?? ""}
-                      onChange={(e) =>
-                        onChange({
-                          ...note,
-                          images: note.images.map((item) =>
-                            item.id === img.id
-                              ? { ...item, caption: e.target.value }
-                              : item
-                          ),
-                        })
-                      }
-                      placeholder="Chú thích ảnh..."
-                      className="flex-1 text-xs text-stone-700 focus:outline-none"
-                    />
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onChange({
-                          ...note,
-                          images: note.images.filter(
-                            (item) => item.id !== img.id
-                          ),
-                        })
-                      }
-                      className="p-1 rounded-md text-stone-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
-                      title="Xoá ảnh"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
+          if (block.type === "text") {
+            const lineCount = Math.max(
+              idx === blocks.length - 1 ? 5 : 2,
+              block.text.split("\n").length
+            );
+            return (
+              <div
+                key={`text-${idx}`}
+                onDragOver={(e) => {
+                  if (dragIndex !== null) {
+                    e.preventDefault();
+                    setDragOverIndex(idx);
+                  }
+                }}
+                onDrop={() => handleDropOnBlock(idx)}
+                className={`rounded-xl transition ${
+                  isDropTarget ? "ring-2 ring-amber-400 bg-amber-50/40" : ""
+                }`}
+              >
+                <textarea
+                  ref={(el) => {
+                    if (el) textareaRefs.current.set(idx, el);
+                    else textareaRefs.current.delete(idx);
+                  }}
+                  value={block.text}
+                  rows={lineCount}
+                  onFocus={(e) => {
+                    activeCursorRef.current = {
+                      blockIndex: idx,
+                      start: e.currentTarget.selectionStart,
+                      end: e.currentTarget.selectionEnd,
+                    };
+                  }}
+                  onSelect={(e) => {
+                    activeCursorRef.current = {
+                      blockIndex: idx,
+                      start: e.currentTarget.selectionStart,
+                      end: e.currentTarget.selectionEnd,
+                    };
+                  }}
+                  onChange={(e) => {
+                    activeCursorRef.current = {
+                      blockIndex: idx,
+                      start: e.currentTarget.selectionStart,
+                      end: e.currentTarget.selectionEnd,
+                    };
+                    const nextBlocks = blocks.map((b, i) =>
+                      i === idx
+                        ? { type: "text" as const, text: e.target.value }
+                        : b
+                    );
+                    commitBlocks(nextBlocks);
+                  }}
+                  placeholder={
+                    idx === 0 && blocks.length === 1
+                      ? "Gõ ghi chú bài học tại đây... (Đặt con trỏ ở bất kỳ dòng nào rồi bấm Chèn ảnh hoặc Ctrl+V)"
+                      : "Tiếp tục gõ ghi chú..."
+                  }
+                  className="w-full text-sm sm:text-base text-stone-800 leading-relaxed focus:outline-none resize-none placeholder:text-stone-400 bg-transparent"
+                />
+              </div>
+            );
+          }
+
+          return (
+            <div
+              key={`img-${idx}-${block.url}`}
+              draggable
+              onDragStart={() => setDragIndex(idx)}
+              onDragEnd={() => {
+                setDragIndex(null);
+                setDragOverIndex(null);
+              }}
+              onDragOver={(e) => {
+                if (dragIndex !== null) {
+                  e.preventDefault();
+                  setDragOverIndex(idx);
+                }
+              }}
+              onDrop={() => handleDropOnBlock(idx)}
+              className={`group relative rounded-xl border bg-stone-50 overflow-hidden transition ${
+                dragIndex === idx
+                  ? "opacity-50 border-amber-400"
+                  : isDropTarget
+                  ? "border-amber-500 ring-2 ring-amber-400"
+                  : "border-stone-200 hover:border-amber-300"
+              }`}
+            >
+              <div className="flex items-center justify-between px-2.5 py-1.5 bg-white border-b border-stone-200 cursor-grab active:cursor-grabbing">
+                <div className="flex items-center gap-1.5 text-[11px] text-stone-500">
+                  <GripVertical className="w-3.5 h-3.5 text-stone-400" />
+                  <span>Kéo để di chuyển ảnh</span>
                 </div>
-              ))}
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = blocks.filter((_, i) => i !== idx);
+                    commitBlocks(
+                      next.length > 0 ? next : [{ type: "text", text: "" }]
+                    );
+                  }}
+                  className="p-1 rounded-md text-stone-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
+                  title="Xoá ảnh"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              </div>
+
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src={block.url}
+                alt={block.caption || "Ảnh ghi chú"}
+                draggable={false}
+                className="w-full max-h-96 object-contain bg-white"
+              />
+
+              <div className="px-3 py-1.5 bg-white border-t border-stone-200">
+                <input
+                  type="text"
+                  value={block.caption}
+                  onChange={(e) => {
+                    const nextBlocks = blocks.map((b, i) =>
+                      i === idx && b.type === "image"
+                        ? { ...b, caption: e.target.value }
+                        : b
+                    );
+                    commitBlocks(nextBlocks);
+                  }}
+                  placeholder="Chú thích ảnh..."
+                  className="w-full text-xs text-stone-700 focus:outline-none"
+                />
+              </div>
             </div>
-          </div>
-        )}
+          );
+        })}
       </div>
     </div>
   );
