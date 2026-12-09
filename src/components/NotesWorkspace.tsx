@@ -77,10 +77,7 @@ export default function NotesWorkspace() {
       ]);
       setNotes(notesData);
       setFolders(foldersData);
-      // Expand all parent folders by default
-      setExpandedFolders(
-        new Set(foldersData.filter((f) => f.parentId === null).map((f) => f.id))
-      );
+      setExpandedFolders(new Set(foldersData.map((f) => f.id)));
       if (notesData.length > 0) {
         setActiveId((prev) => prev ?? notesData[0].id);
       }
@@ -146,6 +143,10 @@ export default function NotesWorkspace() {
     setActiveId(saved.id);
     if (folderOverride) {
       setSelectedFolder(folderOverride);
+      const folderObj = folders.find((f) => f.name === folderOverride);
+      if (folderObj) {
+        setExpandedFolders((prev) => new Set([...prev, folderObj.id]));
+      }
     }
     setMobileShowEditor(true);
   };
@@ -193,10 +194,14 @@ export default function NotesWorkspace() {
     setFolders((prev) =>
       [...prev, created].sort((a, b) => a.name.localeCompare(b.name))
     );
-    if (parentId) {
-      setExpandedFolders((prev) => new Set([...prev, parentId]));
-    }
+    setExpandedFolders((prev) => {
+      const next = new Set(prev);
+      next.add(created.id);
+      if (parentId) next.add(parentId);
+      return next;
+    });
     setSelectedFolder(created.name);
+    setFilterMode("all");
     setFolderModalOpen(false);
     setNewFolderName("");
   };
@@ -248,7 +253,6 @@ export default function NotesWorkspace() {
     }
   };
 
-  // All folder names available in dropdown
   const folderOptions = useMemo(() => {
     const set = new Set<string>(["Chung"]);
     folders.forEach((f) => set.add(f.name));
@@ -258,36 +262,88 @@ export default function NotesWorkspace() {
     return Array.from(set).sort((a, b) => a.localeCompare(b));
   }, [folders, notes]);
 
-  const filteredNotes = notes.filter((n) => {
-    if (selectedFolder !== null && (n.folder || "Chung") !== selectedFolder) {
-      return false;
-    }
+  const searchLower = search.trim().toLowerCase();
+
+  const matchesSearch = (n: StudyNote) => {
+    if (!searchLower) return true;
+    return (
+      n.title.toLowerCase().includes(searchLower) ||
+      (n.folder || "").toLowerCase().includes(searchLower)
+    );
+  };
+
+  // Flat filtered list for "Gõ phím" / "Vẽ iPad" tabs
+  const flatModeNotes = notes.filter((n) => {
     if (filterMode !== "all" && n.mode !== filterMode) return false;
-    if (
-      search.trim() &&
-      !n.title.toLowerCase().includes(search.toLowerCase()) &&
-      !(n.folder || "").toLowerCase().includes(search.toLowerCase())
-    ) {
-      return false;
-    }
-    return true;
+    return matchesSearch(n);
   });
+
+  // Notes whose folder is not in `folders` (e.g. "Chung") shown at root of Explorer tree
+  const folderNameSet = useMemo(
+    () => new Set(folders.map((f) => f.name)),
+    [folders]
+  );
+  const rootNotes = notes.filter(
+    (n) => !folderNameSet.has(n.folder || "Chung") && matchesSearch(n)
+  );
 
   const activeNote = notes.find((n) => n.id === activeId) ?? null;
 
-  const renderFolderTree = (
+  const renderNoteTreeItem = (n: StudyNote, depth: number) => {
+    const isSelected = n.id === activeId;
+    return (
+      <div
+        key={n.id}
+        onClick={() => {
+          setActiveId(n.id);
+          setMobileShowEditor(true);
+        }}
+        style={{ paddingLeft: `${depth * 14 + 10}px` }}
+        className={`group flex items-center justify-between pr-2 py-1.5 rounded-lg text-xs cursor-pointer transition ${
+          isSelected
+            ? "bg-amber-100/90 text-amber-950 font-semibold"
+            : "text-stone-700 hover:bg-stone-100"
+        }`}
+      >
+        <span className="flex items-center gap-1.5 min-w-0">
+          {n.mode === "canvas" ? (
+            <PenTool className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+          ) : (
+            <Keyboard className="w-3.5 h-3.5 text-stone-500 shrink-0" />
+          )}
+          <span className="truncate">{n.title || "Không có tiêu đề"}</span>
+        </span>
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            void handleDeleteNote(n);
+          }}
+          className="opacity-0 group-hover:opacity-100 p-0.5 rounded text-stone-400 hover:text-rose-600 cursor-pointer shrink-0 transition"
+          title="Xoá file"
+        >
+          <Trash2 className="w-3 h-3" />
+        </button>
+      </div>
+    );
+  };
+
+  const renderExplorerTree = (
     parentId: string | null,
     depth = 0
   ): React.ReactNode => {
-    const children = folders.filter((f) => (f.parentId ?? null) === parentId);
-    if (children.length === 0) return null;
+    const childFolders = folders.filter(
+      (f) => (f.parentId ?? null) === parentId
+    );
+    if (childFolders.length === 0) return null;
 
-    return children.map((folder) => {
-      const hasChildren = folders.some((f) => f.parentId === folder.id);
-      const isExpanded = expandedFolders.has(folder.id);
-      const count = notes.filter(
-        (n) => (n.folder || "Chung") === folder.name
-      ).length;
+    return childFolders.map((folder) => {
+      const hasSubFolders = folders.some((f) => f.parentId === folder.id);
+      const folderNotes = notes.filter(
+        (n) => (n.folder || "Chung") === folder.name && matchesSearch(n)
+      );
+      const hasContent = hasSubFolders || folderNotes.length > 0;
+      const isExpanded = searchLower ? true : expandedFolders.has(folder.id);
       const isSelected = selectedFolder === folder.name;
       const isRenaming = editingFolderId === folder.id;
 
@@ -325,40 +381,34 @@ export default function NotesWorkspace() {
             </form>
           ) : (
             <div
-              onClick={() => setSelectedFolder(folder.name)}
+              onClick={() => {
+                setSelectedFolder(folder.name);
+                setExpandedFolders((prev) => {
+                  const next = new Set(prev);
+                  if (next.has(folder.id)) next.delete(folder.id);
+                  else next.add(folder.id);
+                  return next;
+                });
+              }}
               style={{ paddingLeft: `${depth * 14 + 8}px` }}
               className={`group flex items-center justify-between pr-2 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer ${
                 isSelected
-                  ? "bg-amber-100/80 text-amber-900"
-                  : "text-stone-700 hover:bg-stone-100"
+                  ? "bg-amber-50 text-amber-900 border border-amber-200/70"
+                  : "text-stone-800 hover:bg-stone-100 border border-transparent"
               }`}
             >
               <span className="flex items-center gap-1.5 min-w-0">
-                {hasChildren ? (
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setExpandedFolders((prev) => {
-                        const next = new Set(prev);
-                        if (next.has(folder.id)) next.delete(folder.id);
-                        else next.add(folder.id);
-                        return next;
-                      });
-                    }}
-                    className="p-0.5 rounded hover:bg-stone-200/70 text-stone-500 shrink-0 cursor-pointer"
-                  >
-                    {isExpanded ? (
-                      <ChevronDown className="w-3 h-3" />
-                    ) : (
-                      <ChevronRight className="w-3 h-3" />
-                    )}
-                  </button>
+                {hasContent ? (
+                  isExpanded ? (
+                    <ChevronDown className="w-3.5 h-3.5 text-stone-400 shrink-0" />
+                  ) : (
+                    <ChevronRight className="w-3.5 h-3.5 text-stone-400 shrink-0" />
+                  )
                 ) : (
-                  <span className="w-4 shrink-0" />
+                  <span className="w-3.5 shrink-0" />
                 )}
 
-                {isSelected ? (
+                {isExpanded ? (
                   <FolderOpen className="w-3.5 h-3.5 text-amber-700 shrink-0" />
                 ) : (
                   <Folder className="w-3.5 h-3.5 text-stone-500 shrink-0" />
@@ -412,11 +462,16 @@ export default function NotesWorkspace() {
                 >
                   <Trash2 className="w-3 h-3" />
                 </button>
-                <span className="text-[11px] text-stone-500 ml-1">{count}</span>
               </div>
             </div>
           )}
-          {hasChildren && isExpanded && renderFolderTree(folder.id, depth + 1)}
+
+          {isExpanded && (
+            <div>
+              {renderExplorerTree(folder.id, depth + 1)}
+              {folderNotes.map((n) => renderNoteTreeItem(n, depth + 1))}
+            </div>
+          )}
         </div>
       );
     });
@@ -513,52 +568,12 @@ export default function NotesWorkspace() {
 
       {/* Split Workspace */}
       <div className="flex-1 flex min-h-0 overflow-hidden">
-        {/* Left Panel: Folders + Notes List */}
+        {/* Left Panel: Search + 3 Tabs + Explorer Tree / Mode List */}
         <div
           className={`${
             mobileShowEditor ? "hidden md:flex" : "flex"
           } w-full md:w-76 lg:w-84 border-r border-stone-200 bg-white flex-col shrink-0`}
         >
-          {/* Folders Section */}
-          <div className="p-3 border-b border-stone-200 space-y-2 bg-stone-50/50">
-            <div className="flex items-center justify-between">
-              <span className="text-[11px] font-semibold uppercase tracking-wider text-stone-500">
-                Thư mục ({folders.length})
-              </span>
-              <button
-                type="button"
-                onClick={() => openCreateFolderModal()}
-                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium text-amber-800 bg-amber-50 hover:bg-amber-100 border border-amber-200 cursor-pointer"
-              >
-                <FolderPlus className="w-3.5 h-3.5" />
-                Tạo folder
-              </button>
-            </div>
-
-            <div className="space-y-0.5 max-h-52 overflow-y-auto pr-0.5">
-              {/* All Notes */}
-              <button
-                type="button"
-                onClick={() => setSelectedFolder(null)}
-                className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer ${
-                  selectedFolder === null
-                    ? "bg-amber-100/80 text-amber-900"
-                    : "text-stone-700 hover:bg-stone-100"
-                }`}
-              >
-                <span className="flex items-center gap-2 truncate">
-                  <FolderOpen className="w-3.5 h-3.5 text-amber-700 shrink-0" />
-                  <span className="truncate">Tất cả ghi chú</span>
-                </span>
-                <span className="text-[11px] text-stone-500">
-                  {notes.length}
-                </span>
-              </button>
-
-              {renderFolderTree(null, 0)}
-            </div>
-          </div>
-
           {/* Search & Mode Filter */}
           <div className="p-3 border-b border-stone-200 space-y-2">
             <div className="relative">
@@ -567,7 +582,7 @@ export default function NotesWorkspace() {
                 type="text"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="Tìm file trong thư mục..."
+                placeholder="Tìm file, folder..."
                 className="w-full pl-8 pr-3 py-1.5 rounded-xl border border-stone-200 bg-stone-50 text-xs focus:outline-none focus:ring-2 focus:ring-amber-500"
               />
             </div>
@@ -596,77 +611,97 @@ export default function NotesWorkspace() {
             </div>
           </div>
 
-          {/* Notes List */}
-          <div className="flex-1 overflow-y-auto p-2.5 space-y-2">
+          {/* Content Area: Tree in "Tất cả", Flat File List in "Gõ phím" / "Vẽ iPad" */}
+          <div className="flex-1 overflow-y-auto p-2.5 space-y-1">
             {loading ? (
               <div className="py-12 flex items-center justify-center gap-2 text-xs text-stone-500">
                 <Loader2 className="w-4 h-4 animate-spin" />
-                Đang tải ghi chú...
+                Đang tải...
               </div>
-            ) : filteredNotes.length === 0 ? (
+            ) : filterMode === "all" ? (
+              folders.length === 0 && notes.length === 0 ? (
+                <div className="py-10 px-4 text-center text-xs text-stone-500 space-y-2">
+                  <FileText className="w-8 h-8 text-stone-300 mx-auto" />
+                  <p>Chưa có folder hay ghi chú nào.</p>
+                  <p className="text-[11px] text-stone-400">
+                    Bấm <strong>Tạo folder</strong>, <strong>+ Gõ phím</strong>{" "}
+                    hoặc <strong>+ Vẽ iPad</strong> ở góc trên để bắt đầu.
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-0.5">
+                  {selectedFolder && (
+                    <button
+                      type="button"
+                      onClick={() => setSelectedFolder(null)}
+                      className="w-full text-left px-2.5 py-1 mb-1 rounded-md text-[11px] text-amber-800 bg-amber-50/70 hover:bg-amber-100/70 cursor-pointer"
+                    >
+                      Đang chọn folder: <strong>{selectedFolder}</strong> (bấm
+                      để bỏ chọn)
+                    </button>
+                  )}
+                  {renderExplorerTree(null, 0)}
+                  {rootNotes.map((n) => renderNoteTreeItem(n, 0))}
+                </div>
+              )
+            ) : flatModeNotes.length === 0 ? (
               <div className="py-10 px-4 text-center text-xs text-stone-500 space-y-2">
                 <FileText className="w-8 h-8 text-stone-300 mx-auto" />
                 <p>
-                  {selectedFolder
-                    ? `Chưa có file nào trong folder "${selectedFolder}".`
-                    : "Chưa có ghi chú nào."}
-                </p>
-                <p className="text-[11px] text-stone-400">
-                  Bấm <strong>+ Gõ phím</strong> hoặc{" "}
-                  <strong>+ Vẽ iPad</strong> ở góc trên để tạo file mới.
+                  Chưa có file{" "}
+                  {filterMode === "canvas" ? "Vẽ iPad" : "Gõ phím"} nào.
                 </p>
               </div>
             ) : (
-              filteredNotes.map((n) => {
-                const isSelected = n.id === activeId;
-                return (
-                  <div
-                    key={n.id}
-                    onClick={() => {
-                      setActiveId(n.id);
-                      setMobileShowEditor(true);
-                    }}
-                    className={`group rounded-xl border p-3 cursor-pointer transition space-y-1.5 ${
-                      isSelected
-                        ? "border-amber-400 bg-amber-50/70 shadow-2xs"
-                        : "border-stone-200 bg-white hover:border-amber-300"
-                    }`}
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="flex items-center gap-1.5 min-w-0">
-                        {n.mode === "canvas" ? (
-                          <PenTool className="w-3.5 h-3.5 text-amber-700 shrink-0" />
-                        ) : (
-                          <Keyboard className="w-3.5 h-3.5 text-stone-600 shrink-0" />
-                        )}
-                        <p className="text-xs font-semibold text-stone-900 truncate">
-                          {n.title || "Không có tiêu đề"}
-                        </p>
+              <div className="space-y-2">
+                {flatModeNotes.map((n) => {
+                  const isSelected = n.id === activeId;
+                  return (
+                    <div
+                      key={n.id}
+                      onClick={() => {
+                        setActiveId(n.id);
+                        setMobileShowEditor(true);
+                      }}
+                      className={`group rounded-xl border p-3 cursor-pointer transition space-y-1.5 ${
+                        isSelected
+                          ? "border-amber-400 bg-amber-50/70 shadow-2xs"
+                          : "border-stone-200 bg-white hover:border-amber-300"
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          {n.mode === "canvas" ? (
+                            <PenTool className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                          ) : (
+                            <Keyboard className="w-3.5 h-3.5 text-stone-600 shrink-0" />
+                          )}
+                          <p className="text-xs font-semibold text-stone-900 truncate">
+                            {n.title || "Không có tiêu đề"}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void handleDeleteNote(n);
+                          }}
+                          className="p-1 rounded-md text-stone-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer shrink-0"
+                          title="Xoá file"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
                       </div>
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          void handleDeleteNote(n);
-                        }}
-                        className="p-1 rounded-md text-stone-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer shrink-0"
-                        title="Xoá file"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
 
-                    <div className="flex items-center justify-between text-[11px] text-stone-500">
-                      <span className="px-1.5 py-0.5 rounded bg-stone-100 text-stone-600">
-                        {n.folder || "Chung"}
-                      </span>
-                      <span>
-                        {n.mode === "canvas" ? "Vẽ iPad" : "Gõ phím"}
-                      </span>
+                      <div className="flex items-center justify-between text-[11px] text-stone-500">
+                        <span className="px-1.5 py-0.5 rounded bg-stone-100 text-stone-600">
+                          📁 {n.folder || "Chung"}
+                        </span>
+                      </div>
                     </div>
-                  </div>
-                );
-              })
+                  );
+                })}
+              </div>
             )}
           </div>
         </div>
