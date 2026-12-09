@@ -80,3 +80,32 @@ create policy "books_all" on public.books for all using (true) with check (true)
 create policy "bookmarks_all" on public.bookmarks for all using (true) with check (true);
 create policy "highlights_all" on public.highlights for all using (true) with check (true);
 create policy "page_notes_all" on public.page_notes for all using (true) with check (true);
+
+-- 6. Study Notes (iPad-style typed + drawing notes)
+insert into storage.buckets (id, name, public)
+values ('note-images', 'note-images', true)
+on conflict (id) do nothing;
+
+create policy "Allow all operations on note-images bucket"
+on storage.objects for all
+using (bucket_id = 'note-images')
+with check (bucket_id = 'note-images');
+
+create table if not exists public.study_notes (
+  id uuid primary key,
+  title text not null default 'Ghi chú mới',
+  folder text not null default 'Chung',
+  mode text not null default 'text',
+  content text not null default '',
+  images jsonb not null default '[]'::jsonb,
+  canvas_data jsonb not null default '{"paperStyle":"dotted","paperColor":"warm","strokes":[],"images":[]}'::jsonb,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+alter table public.study_notes add column if not exists content text not null default '';
+alter table public.study_notes add column if not exists images jsonb not null default '[]'::jsonb;
+alter table public.study_notes add column if not exists canvas_data jsonb not null default '{"paperStyle":"dotted","paperColor":"warm","strokes":[],"images":[]}'::jsonb;
+
+alter table public.study_notes enable row level security;
+create policy "study_notes_all" on public.study_notes for all using (true) with check (true);

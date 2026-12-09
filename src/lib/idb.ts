@@ -1,12 +1,13 @@
 const DB_NAME = "xbook_reader_db";
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 
 export type StoreName =
   | "books"
   | "book_files"
   | "bookmarks"
   | "highlights"
-  | "page_notes";
+  | "page_notes"
+  | "study_notes";
 
 function openDB(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -30,6 +31,9 @@ function openDB(): Promise<IDBDatabase> {
       if (!db.objectStoreNames.contains("page_notes")) {
         const store = db.createObjectStore("page_notes", { keyPath: "id" });
         store.createIndex("bookId", "bookId", { unique: false });
+      }
+      if (!db.objectStoreNames.contains("study_notes")) {
+        db.createObjectStore("study_notes", { keyPath: "id" });
       }
     };
     request.onsuccess = () => resolve(request.result);

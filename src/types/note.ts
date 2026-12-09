@@ -1,0 +1,59 @@
+export type StudyNoteMode = "text" | "canvas";
+export type PaperStyle = "blank" | "lined" | "dotted" | "grid";
+export type PaperColor = "white" | "warm";
+export type DrawingTool = "pen" | "highlighter" | "eraser" | "move";
+
+export interface NoteImageItem {
+  id: string;
+  url: string;
+  caption?: string;
+}
+
+export interface CanvasPoint {
+  x: number;
+  y: number;
+  pressure?: number;
+}
+
+export interface CanvasStroke {
+  id: string;
+  tool: "pen" | "highlighter";
+  color: string;
+  size: number;
+  points: CanvasPoint[];
+}
+
+export interface CanvasImageItem {
+  id: string;
+  url: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface CanvasData {
+  paperStyle: PaperStyle;
+  paperColor: PaperColor;
+  strokes: CanvasStroke[];
+  images: CanvasImageItem[];
+}
+
+export interface StudyNote {
+  id: string;
+  title: string;
+  folder: string;
+  mode: StudyNoteMode;
+  content: string;
+  images: NoteImageItem[];
+  canvasData: CanvasData;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export const DEFAULT_CANVAS_DATA: CanvasData = {
+  paperStyle: "dotted",
+  paperColor: "warm",
+  strokes: [],
+  images: [],
+};
