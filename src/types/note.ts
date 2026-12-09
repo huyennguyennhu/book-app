@@ -42,6 +42,7 @@ export interface CanvasData {
 export interface NoteFolder {
   id: string;
   name: string;
+  parentId: string | null;
   createdAt: string;
   updatedAt: string;
 }

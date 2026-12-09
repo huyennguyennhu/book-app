@@ -4,6 +4,8 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   ArrowLeft,
   Check,
+  ChevronDown,
+  ChevronRight,
   Cloud,
   Edit3,
   FileText,
@@ -42,6 +44,9 @@ export default function NotesWorkspace() {
   const [notes, setNotes] = useState<StudyNote[]>([]);
   const [folders, setFolders] = useState<NoteFolder[]>([]);
   const [selectedFolder, setSelectedFolder] = useState<string | null>(null);
+  const [expandedFolders, setExpandedFolders] = useState<Set<string>>(
+    new Set()
+  );
   const [activeId, setActiveId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -51,9 +56,12 @@ export default function NotesWorkspace() {
   const [storageMode, setStorageMode] = useState<"supabase" | "local">("local");
   const [mobileShowEditor, setMobileShowEditor] = useState(false);
 
-  // Inline create / rename folder state
-  const [creatingFolder, setCreatingFolder] = useState(false);
+  // Create Folder Modal state
+  const [folderModalOpen, setFolderModalOpen] = useState(false);
   const [newFolderName, setNewFolderName] = useState("");
+  const [newFolderParentId, setNewFolderParentId] = useState<string>("");
+
+  // Rename folder inline state
   const [editingFolderId, setEditingFolderId] = useState<string | null>(null);
   const [editingFolderName, setEditingFolderName] = useState("");
 
@@ -69,6 +77,10 @@ export default function NotesWorkspace() {
       ]);
       setNotes(notesData);
       setFolders(foldersData);
+      // Expand all parent folders by default
+      setExpandedFolders(
+        new Set(foldersData.filter((f) => f.parentId === null).map((f) => f.id))
+      );
       if (notesData.length > 0) {
         setActiveId((prev) => prev ?? notesData[0].id);
       }
@@ -151,23 +163,41 @@ export default function NotesWorkspace() {
     });
   };
 
+  const openCreateFolderModal = (presetParentId?: string | null) => {
+    const currentFolderObj = selectedFolder
+      ? folders.find((f) => f.name === selectedFolder)
+      : null;
+    const defaultParent =
+      presetParentId !== undefined
+        ? presetParentId ?? ""
+        : currentFolderObj?.id ?? "";
+    setNewFolderName("");
+    setNewFolderParentId(defaultParent);
+    setFolderModalOpen(true);
+  };
+
   const handleCreateFolder = async () => {
     const trimmed = newFolderName.trim();
     if (!trimmed) return;
-    if (
-      folders.some((f) => f.name.toLowerCase() === trimmed.toLowerCase())
-    ) {
-      setSelectedFolder(trimmed);
-      setCreatingFolder(false);
+    const existing = folders.find(
+      (f) => f.name.toLowerCase() === trimmed.toLowerCase()
+    );
+    if (existing) {
+      setSelectedFolder(existing.name);
+      setFolderModalOpen(false);
       setNewFolderName("");
       return;
     }
-    const created = await createNoteFolder(trimmed);
+    const parentId = newFolderParentId || null;
+    const created = await createNoteFolder(trimmed, parentId);
     setFolders((prev) =>
       [...prev, created].sort((a, b) => a.name.localeCompare(b.name))
     );
+    if (parentId) {
+      setExpandedFolders((prev) => new Set([...prev, parentId]));
+    }
     setSelectedFolder(created.name);
-    setCreatingFolder(false);
+    setFolderModalOpen(false);
     setNewFolderName("");
   };
 
@@ -203,7 +233,11 @@ export default function NotesWorkspace() {
       return;
     }
     await deleteNoteFolder(folder);
-    setFolders((prev) => prev.filter((f) => f.id !== folder.id));
+    setFolders((prev) =>
+      prev
+        .filter((f) => f.id !== folder.id)
+        .map((f) => (f.parentId === folder.id ? { ...f, parentId: null } : f))
+    );
     setNotes((prev) =>
       prev.map((n) =>
         n.folder === folder.name ? { ...n, folder: "Chung" } : n
@@ -214,7 +248,7 @@ export default function NotesWorkspace() {
     }
   };
 
-  // All folder names available in dropdown (saved folders + "Chung" + any existing note folders)
+  // All folder names available in dropdown
   const folderOptions = useMemo(() => {
     const set = new Set<string>(["Chung"]);
     folders.forEach((f) => set.add(f.name));
@@ -241,6 +275,153 @@ export default function NotesWorkspace() {
 
   const activeNote = notes.find((n) => n.id === activeId) ?? null;
 
+  const renderFolderTree = (
+    parentId: string | null,
+    depth = 0
+  ): React.ReactNode => {
+    const children = folders.filter((f) => (f.parentId ?? null) === parentId);
+    if (children.length === 0) return null;
+
+    return children.map((folder) => {
+      const hasChildren = folders.some((f) => f.parentId === folder.id);
+      const isExpanded = expandedFolders.has(folder.id);
+      const count = notes.filter(
+        (n) => (n.folder || "Chung") === folder.name
+      ).length;
+      const isSelected = selectedFolder === folder.name;
+      const isRenaming = editingFolderId === folder.id;
+
+      return (
+        <div key={folder.id}>
+          {isRenaming ? (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void handleRenameFolder(folder);
+              }}
+              style={{ paddingLeft: `${depth * 14 + 8}px` }}
+              className="flex items-center gap-1 py-0.5 pr-1"
+            >
+              <input
+                type="text"
+                value={editingFolderName}
+                onChange={(e) => setEditingFolderName(e.target.value)}
+                autoFocus
+                className="flex-1 min-w-0 px-2 py-1 rounded-md border border-amber-300 bg-white text-xs"
+              />
+              <button
+                type="submit"
+                className="p-1 rounded bg-amber-700 text-white cursor-pointer"
+              >
+                <Check className="w-3 h-3" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setEditingFolderId(null)}
+                className="p-1 rounded text-stone-500 hover:bg-stone-200 cursor-pointer"
+              >
+                <X className="w-3 h-3" />
+              </button>
+            </form>
+          ) : (
+            <div
+              onClick={() => setSelectedFolder(folder.name)}
+              style={{ paddingLeft: `${depth * 14 + 8}px` }}
+              className={`group flex items-center justify-between pr-2 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer ${
+                isSelected
+                  ? "bg-amber-100/80 text-amber-900"
+                  : "text-stone-700 hover:bg-stone-100"
+              }`}
+            >
+              <span className="flex items-center gap-1.5 min-w-0">
+                {hasChildren ? (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setExpandedFolders((prev) => {
+                        const next = new Set(prev);
+                        if (next.has(folder.id)) next.delete(folder.id);
+                        else next.add(folder.id);
+                        return next;
+                      });
+                    }}
+                    className="p-0.5 rounded hover:bg-stone-200/70 text-stone-500 shrink-0 cursor-pointer"
+                  >
+                    {isExpanded ? (
+                      <ChevronDown className="w-3 h-3" />
+                    ) : (
+                      <ChevronRight className="w-3 h-3" />
+                    )}
+                  </button>
+                ) : (
+                  <span className="w-4 shrink-0" />
+                )}
+
+                {isSelected ? (
+                  <FolderOpen className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                ) : (
+                  <Folder className="w-3.5 h-3.5 text-stone-500 shrink-0" />
+                )}
+                <span className="truncate">{folder.name}</span>
+              </span>
+
+              <div className="flex items-center gap-0.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void handleCreateNote("text", folder.name);
+                  }}
+                  className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-white text-amber-700 cursor-pointer transition"
+                  title={`Tạo ghi chú trong "${folder.name}"`}
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    openCreateFolderModal(folder.id);
+                  }}
+                  className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-white text-amber-700 cursor-pointer transition"
+                  title={`Tạo folder con trong "${folder.name}"`}
+                >
+                  <FolderPlus className="w-3 h-3" />
+                </button>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setEditingFolderId(folder.id);
+                    setEditingFolderName(folder.name);
+                  }}
+                  className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-white text-stone-500 cursor-pointer transition"
+                  title="Đổi tên folder"
+                >
+                  <Edit3 className="w-3 h-3" />
+                </button>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void handleDeleteFolder(folder);
+                  }}
+                  className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-white text-rose-600 cursor-pointer transition"
+                  title="Xoá folder"
+                >
+                  <Trash2 className="w-3 h-3" />
+                </button>
+                <span className="text-[11px] text-stone-500 ml-1">{count}</span>
+              </div>
+            </div>
+          )}
+          {hasChildren && isExpanded && renderFolderTree(folder.id, depth + 1)}
+        </div>
+      );
+    });
+  };
+
   return (
     <div className="flex-1 flex flex-col h-[calc(100dvh-3.5rem)] md:h-screen overflow-hidden">
       {/* Top Header */}
@@ -262,12 +443,12 @@ export default function NotesWorkspace() {
               {selectedFolder ? ` / ${selectedFolder}` : ""}
             </h1>
             <p className="hidden sm:block text-xs text-stone-500">
-              Tổ chức folder theo công việc · Gõ phím &amp; Vẽ iPad
+              Tổ chức folder cha/con · Gõ phím &amp; Vẽ iPad
             </p>
           </div>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
           <span
             className={`inline-flex items-center gap-1 px-2 py-1 rounded-full text-[11px] font-medium border ${
               storageMode === "supabase"
@@ -278,20 +459,35 @@ export default function NotesWorkspace() {
             {storageMode === "supabase" ? (
               <>
                 <Cloud className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">Supabase Cloud</span>
+                <span className="hidden lg:inline">Supabase Cloud</span>
               </>
             ) : (
               <>
                 <HardDrive className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">Local</span>
+                <span className="hidden lg:inline">Local</span>
               </>
             )}
           </span>
 
           <button
             type="button"
+            onClick={() => openCreateFolderModal()}
+            className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-900 text-xs font-medium cursor-pointer"
+            title="Tạo folder mới (cha hoặc con)"
+          >
+            <FolderPlus className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Tạo folder</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => void handleCreateNote("text")}
             className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl bg-stone-900 hover:bg-stone-800 text-white text-xs font-medium cursor-pointer"
+            title={
+              selectedFolder
+                ? `Tạo Note Gõ phím trong "${selectedFolder}"`
+                : "Tạo Note Gõ phím"
+            }
           >
             <Plus className="w-3.5 h-3.5" />
             <Keyboard className="w-3.5 h-3.5" />
@@ -302,6 +498,11 @@ export default function NotesWorkspace() {
             type="button"
             onClick={() => void handleCreateNote("canvas")}
             className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl bg-amber-700 hover:bg-amber-800 text-white text-xs font-medium cursor-pointer"
+            title={
+              selectedFolder
+                ? `Tạo Bảng Vẽ iPad trong "${selectedFolder}"`
+                : "Tạo Bảng Vẽ iPad"
+            }
           >
             <Plus className="w-3.5 h-3.5" />
             <PenTool className="w-3.5 h-3.5" />
@@ -326,10 +527,7 @@ export default function NotesWorkspace() {
               </span>
               <button
                 type="button"
-                onClick={() => {
-                  setCreatingFolder(true);
-                  setNewFolderName("");
-                }}
+                onClick={() => openCreateFolderModal()}
                 className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium text-amber-800 bg-amber-50 hover:bg-amber-100 border border-amber-200 cursor-pointer"
               >
                 <FolderPlus className="w-3.5 h-3.5" />
@@ -337,41 +535,7 @@ export default function NotesWorkspace() {
               </button>
             </div>
 
-            {creatingFolder && (
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  void handleCreateFolder();
-                }}
-                className="flex items-center gap-1.5"
-              >
-                <input
-                  type="text"
-                  value={newFolderName}
-                  onChange={(e) => setNewFolderName(e.target.value)}
-                  placeholder="Tên folder (vd: Công việc)..."
-                  autoFocus
-                  className="flex-1 min-w-0 px-2.5 py-1 rounded-lg border border-amber-300 bg-white text-xs focus:outline-none focus:ring-2 focus:ring-amber-500"
-                />
-                <button
-                  type="submit"
-                  className="p-1.5 rounded-lg bg-amber-700 text-white hover:bg-amber-800 cursor-pointer"
-                  title="Tạo"
-                >
-                  <Check className="w-3.5 h-3.5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setCreatingFolder(false)}
-                  className="p-1.5 rounded-lg text-stone-500 hover:bg-stone-200 cursor-pointer"
-                  title="Huỷ"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              </form>
-            )}
-
-            <div className="space-y-1 max-h-44 overflow-y-auto pr-0.5">
+            <div className="space-y-0.5 max-h-52 overflow-y-auto pr-0.5">
               {/* All Notes */}
               <button
                 type="button"
@@ -391,108 +555,7 @@ export default function NotesWorkspace() {
                 </span>
               </button>
 
-              {folders.map((folder) => {
-                const count = notes.filter(
-                  (n) => (n.folder || "Chung") === folder.name
-                ).length;
-                const isSelected = selectedFolder === folder.name;
-                const isRenaming = editingFolderId === folder.id;
-
-                if (isRenaming) {
-                  return (
-                    <form
-                      key={folder.id}
-                      onSubmit={(e) => {
-                        e.preventDefault();
-                        void handleRenameFolder(folder);
-                      }}
-                      className="flex items-center gap-1 px-1"
-                    >
-                      <input
-                        type="text"
-                        value={editingFolderName}
-                        onChange={(e) => setEditingFolderName(e.target.value)}
-                        autoFocus
-                        className="flex-1 min-w-0 px-2 py-1 rounded-md border border-amber-300 bg-white text-xs"
-                      />
-                      <button
-                        type="submit"
-                        className="p-1 rounded bg-amber-700 text-white cursor-pointer"
-                      >
-                        <Check className="w-3 h-3" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setEditingFolderId(null)}
-                        className="p-1 rounded text-stone-500 hover:bg-stone-200 cursor-pointer"
-                      >
-                        <X className="w-3 h-3" />
-                      </button>
-                    </form>
-                  );
-                }
-
-                return (
-                  <div
-                    key={folder.id}
-                    onClick={() => setSelectedFolder(folder.name)}
-                    className={`group flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer ${
-                      isSelected
-                        ? "bg-amber-100/80 text-amber-900"
-                        : "text-stone-700 hover:bg-stone-100"
-                    }`}
-                  >
-                    <span className="flex items-center gap-2 min-w-0">
-                      {isSelected ? (
-                        <FolderOpen className="w-3.5 h-3.5 text-amber-700 shrink-0" />
-                      ) : (
-                        <Folder className="w-3.5 h-3.5 text-stone-500 shrink-0" />
-                      )}
-                      <span className="truncate">{folder.name}</span>
-                    </span>
-
-                    <div className="flex items-center gap-1 shrink-0">
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          void handleCreateNote("text", folder.name);
-                        }}
-                        className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-white text-amber-700 cursor-pointer transition"
-                        title={`Tạo ghi chú trong "${folder.name}"`}
-                      >
-                        <Plus className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setEditingFolderId(folder.id);
-                          setEditingFolderName(folder.name);
-                        }}
-                        className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-white text-stone-500 cursor-pointer transition"
-                        title="Đổi tên folder"
-                      >
-                        <Edit3 className="w-3 h-3" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          void handleDeleteFolder(folder);
-                        }}
-                        className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-white text-rose-600 cursor-pointer transition"
-                        title="Xoá folder"
-                      >
-                        <Trash2 className="w-3 h-3" />
-                      </button>
-                      <span className="text-[11px] text-stone-500 ml-0.5">
-                        {count}
-                      </span>
-                    </div>
-                  </div>
-                );
-              })}
+              {renderFolderTree(null, 0)}
             </div>
           </div>
 
@@ -713,6 +776,86 @@ export default function NotesWorkspace() {
           )}
         </div>
       </div>
+
+      {/* Create Folder Modal */}
+      {folderModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void handleCreateFolder();
+            }}
+            className="w-full max-w-md rounded-2xl bg-white border border-stone-200 shadow-2xl p-5 space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <h2 className="font-semibold text-stone-900 flex items-center gap-2 text-sm">
+                <FolderPlus className="w-4 h-4 text-amber-700" />
+                Tạo folder mới
+              </h2>
+              <button
+                type="button"
+                onClick={() => setFolderModalOpen(false)}
+                className="p-1 text-stone-400 hover:text-stone-700 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-3">
+              <div>
+                <label className="block text-xs font-medium text-stone-700 mb-1">
+                  Tên folder
+                </label>
+                <input
+                  type="text"
+                  value={newFolderName}
+                  onChange={(e) => setNewFolderName(e.target.value)}
+                  placeholder="Ví dụ: Công việc, Dự án X, Học tập..."
+                  autoFocus
+                  required
+                  className="w-full px-3 py-2 rounded-xl border border-stone-300 text-sm focus:outline-none focus:ring-2 focus:ring-amber-500"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-stone-700 mb-1">
+                  Folder cha
+                </label>
+                <select
+                  value={newFolderParentId}
+                  onChange={(e) => setNewFolderParentId(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl border border-stone-300 bg-white text-sm focus:outline-none focus:ring-2 focus:ring-amber-500 cursor-pointer"
+                >
+                  <option value="">
+                    (Không có — Đây là folder cha)
+                  </option>
+                  {folders.map((f) => (
+                    <option key={f.id} value={f.id}>
+                      📁 {f.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setFolderModalOpen(false)}
+                className="px-3.5 py-2 rounded-xl text-xs font-medium text-stone-600 hover:bg-stone-100 cursor-pointer"
+              >
+                Huỷ
+              </button>
+              <button
+                type="submit"
+                className="px-4 py-2 rounded-xl bg-amber-700 hover:bg-amber-800 text-white text-xs font-medium cursor-pointer"
+              >
+                Tạo folder
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 }

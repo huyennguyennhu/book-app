@@ -123,6 +123,7 @@ export async function uploadNoteImage(
 interface NoteFolderRow {
   id: string;
   name: string;
+  parent_id: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -131,6 +132,7 @@ function mapFolderRow(r: NoteFolderRow): NoteFolder {
   return {
     id: r.id,
     name: r.name,
+    parentId: r.parent_id ?? null,
     createdAt: r.created_at,
     updatedAt: r.updated_at,
   };
@@ -150,11 +152,15 @@ export async function listNoteFolders(): Promise<NoteFolder[]> {
   return all.sort((a, b) => a.name.localeCompare(b.name));
 }
 
-export async function createNoteFolder(name: string): Promise<NoteFolder> {
+export async function createNoteFolder(
+  name: string,
+  parentId: string | null = null
+): Promise<NoteFolder> {
   const now = new Date().toISOString();
   const folder: NoteFolder = {
     id: generateId(),
     name: name.trim(),
+    parentId,
     createdAt: now,
     updatedAt: now,
   };
@@ -163,6 +169,7 @@ export async function createNoteFolder(name: string): Promise<NoteFolder> {
     const { error } = await sb.from("note_folders").insert({
       id: folder.id,
       name: folder.name,
+      parent_id: folder.parentId,
       created_at: folder.createdAt,
       updated_at: folder.updatedAt,
     });

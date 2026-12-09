@@ -113,9 +113,12 @@ create policy "study_notes_all" on public.study_notes for all using (true) with 
 create table if not exists public.note_folders (
   id uuid primary key,
   name text not null unique,
+  parent_id uuid references public.note_folders(id) on delete set null,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
+
+alter table public.note_folders add column if not exists parent_id uuid references public.note_folders(id) on delete set null;
 
 alter table public.note_folders enable row level security;
 create policy "note_folders_all" on public.note_folders for all using (true) with check (true);
