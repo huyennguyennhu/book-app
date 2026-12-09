@@ -1,6 +1,7 @@
 import {
   DEFAULT_CANVAS_DATA,
   type CanvasData,
+  type NoteFolder,
   type NoteImageItem,
   type StudyNote,
   type StudyNoteMode,
@@ -116,4 +117,112 @@ export async function uploadNoteImage(
     reader.onerror = () => reject(reader.error);
     reader.readAsDataURL(file);
   });
+}
+
+// ---------- Note Folders ----------
+interface NoteFolderRow {
+  id: string;
+  name: string;
+  created_at: string;
+  updated_at: string;
+}
+
+function mapFolderRow(r: NoteFolderRow): NoteFolder {
+  return {
+    id: r.id,
+    name: r.name,
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+  };
+}
+
+export async function listNoteFolders(): Promise<NoteFolder[]> {
+  const sb = getSupabaseClient();
+  if (sb) {
+    const { data, error } = await sb
+      .from("note_folders")
+      .select("*")
+      .order("name", { ascending: true });
+    if (error) throw error;
+    return (data as NoteFolderRow[]).map(mapFolderRow);
+  }
+  const all = await idbGetAll<NoteFolder>("note_folders");
+  return all.sort((a, b) => a.name.localeCompare(b.name));
+}
+
+export async function createNoteFolder(name: string): Promise<NoteFolder> {
+  const now = new Date().toISOString();
+  const folder: NoteFolder = {
+    id: generateId(),
+    name: name.trim(),
+    createdAt: now,
+    updatedAt: now,
+  };
+  const sb = getSupabaseClient();
+  if (sb) {
+    const { error } = await sb.from("note_folders").insert({
+      id: folder.id,
+      name: folder.name,
+      created_at: folder.createdAt,
+      updated_at: folder.updatedAt,
+    });
+    if (error) throw error;
+    return folder;
+  }
+  await idbPut("note_folders", folder);
+  return folder;
+}
+
+export async function renameNoteFolder(
+  folder: NoteFolder,
+  newName: string
+): Promise<NoteFolder> {
+  const trimmed = newName.trim();
+  const now = new Date().toISOString();
+  const updated: NoteFolder = { ...folder, name: trimmed, updatedAt: now };
+  const sb = getSupabaseClient();
+  if (sb) {
+    const { error: fErr } = await sb
+      .from("note_folders")
+      .update({ name: trimmed, updated_at: now })
+      .eq("id", folder.id);
+    if (fErr) throw fErr;
+    await sb
+      .from("study_notes")
+      .update({ folder: trimmed, updated_at: now })
+      .eq("folder", folder.name);
+    return updated;
+  }
+  await idbPut("note_folders", updated);
+  const allNotes = await idbGetAll<StudyNote>("study_notes");
+  for (const n of allNotes) {
+    if (n.folder === folder.name) {
+      await idbPut("study_notes", { ...n, folder: trimmed, updatedAt: now });
+    }
+  }
+  return updated;
+}
+
+export async function deleteNoteFolder(folder: NoteFolder): Promise<void> {
+  const now = new Date().toISOString();
+  const sb = getSupabaseClient();
+  if (sb) {
+    await sb
+      .from("study_notes")
+      .update({ folder: "Chung", updated_at: now })
+      .eq("folder", folder.name);
+    const { error } = await sb
+      .from("note_folders")
+      .delete()
+      .eq("id", folder.id);
+    if (error) throw error;
+    return;
+  }
+  const allNotes = await idbGetAll<StudyNote>("study_notes");
+  for (const n of allNotes) {
+    if (n.folder === folder.name) {
+      await idbPut("study_notes", { ...n, folder: "Chung", updatedAt: now });
+    }
+  }
+  await idbDelete("note_folders", folder.id);
 }

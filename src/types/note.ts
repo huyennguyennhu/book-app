@@ -39,6 +39,13 @@ export interface CanvasData {
   images: CanvasImageItem[];
 }
 
+export interface NoteFolder {
+  id: string;
+  name: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface StudyNote {
   id: string;
   title: string;

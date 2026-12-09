@@ -1,11 +1,15 @@
 "use client";
 
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
   Check,
   Cloud,
+  Edit3,
   FileText,
+  Folder,
+  FolderOpen,
+  FolderPlus,
   HardDrive,
   Keyboard,
   Loader2,
@@ -13,16 +17,22 @@ import {
   Plus,
   Search,
   Trash2,
+  X,
 } from "lucide-react";
 import {
   DEFAULT_CANVAS_DATA,
+  type NoteFolder,
   type StudyNote,
   type StudyNoteMode,
 } from "@/types/note";
 import { generateId, getStorageMode } from "@/lib/storage";
 import {
+  createNoteFolder,
+  deleteNoteFolder,
   deleteStudyNote,
+  listNoteFolders,
   listStudyNotes,
+  renameNoteFolder,
   upsertStudyNote,
 } from "@/lib/noteStorage";
 import TypedNoteEditor from "./TypedNoteEditor";
@@ -30,6 +40,8 @@ import DrawingNoteCanvas from "./DrawingNoteCanvas";
 
 export default function NotesWorkspace() {
   const [notes, setNotes] = useState<StudyNote[]>([]);
+  const [folders, setFolders] = useState<NoteFolder[]>([]);
+  const [selectedFolder, setSelectedFolder] = useState<string | null>(null);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -39,16 +51,26 @@ export default function NotesWorkspace() {
   const [storageMode, setStorageMode] = useState<"supabase" | "local">("local");
   const [mobileShowEditor, setMobileShowEditor] = useState(false);
 
+  // Inline create / rename folder state
+  const [creatingFolder, setCreatingFolder] = useState(false);
+  const [newFolderName, setNewFolderName] = useState("");
+  const [editingFolderId, setEditingFolderId] = useState<string | null>(null);
+  const [editingFolderName, setEditingFolderName] = useState("");
+
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const loadNotes = useCallback(async () => {
+  const loadData = useCallback(async () => {
     try {
       setLoading(true);
       setStorageMode(getStorageMode());
-      const data = await listStudyNotes();
-      setNotes(data);
-      if (data.length > 0) {
-        setActiveId((prev) => prev ?? data[0].id);
+      const [notesData, foldersData] = await Promise.all([
+        listStudyNotes(),
+        listNoteFolders(),
+      ]);
+      setNotes(notesData);
+      setFolders(foldersData);
+      if (notesData.length > 0) {
+        setActiveId((prev) => prev ?? notesData[0].id);
       }
     } finally {
       setLoading(false);
@@ -56,11 +78,11 @@ export default function NotesWorkspace() {
   }, []);
 
   useEffect(() => {
-    void loadNotes();
+    void loadData();
     return () => {
       if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
     };
-  }, [loadNotes]);
+  }, [loadData]);
 
   const persistNote = useCallback(async (note: StudyNote) => {
     try {
@@ -86,12 +108,16 @@ export default function NotesWorkspace() {
     }, 600);
   };
 
-  const handleCreateNote = async (mode: StudyNoteMode) => {
+  const handleCreateNote = async (
+    mode: StudyNoteMode,
+    folderOverride?: string
+  ) => {
+    const targetFolder = folderOverride ?? selectedFolder ?? "Chung";
     const now = new Date().toISOString();
     const created: StudyNote = {
       id: generateId(),
-      title: mode === "canvas" ? "Bảng vẽ mới" : "Ghi chú bài học mới",
-      folder: "Bài học",
+      title: mode === "canvas" ? "Bảng vẽ mới" : "Ghi chú mới",
+      folder: targetFolder,
       mode,
       content: "",
       images: [],
@@ -106,6 +132,9 @@ export default function NotesWorkspace() {
     const saved = await upsertStudyNote(created);
     setNotes((prev) => [saved, ...prev]);
     setActiveId(saved.id);
+    if (folderOverride) {
+      setSelectedFolder(folderOverride);
+    }
     setMobileShowEditor(true);
   };
 
@@ -122,12 +151,88 @@ export default function NotesWorkspace() {
     });
   };
 
+  const handleCreateFolder = async () => {
+    const trimmed = newFolderName.trim();
+    if (!trimmed) return;
+    if (
+      folders.some((f) => f.name.toLowerCase() === trimmed.toLowerCase())
+    ) {
+      setSelectedFolder(trimmed);
+      setCreatingFolder(false);
+      setNewFolderName("");
+      return;
+    }
+    const created = await createNoteFolder(trimmed);
+    setFolders((prev) =>
+      [...prev, created].sort((a, b) => a.name.localeCompare(b.name))
+    );
+    setSelectedFolder(created.name);
+    setCreatingFolder(false);
+    setNewFolderName("");
+  };
+
+  const handleRenameFolder = async (folder: NoteFolder) => {
+    const trimmed = editingFolderName.trim();
+    if (!trimmed || trimmed === folder.name) {
+      setEditingFolderId(null);
+      return;
+    }
+    const updated = await renameNoteFolder(folder, trimmed);
+    setFolders((prev) =>
+      prev
+        .map((f) => (f.id === updated.id ? updated : f))
+        .sort((a, b) => a.name.localeCompare(b.name))
+    );
+    setNotes((prev) =>
+      prev.map((n) =>
+        n.folder === folder.name ? { ...n, folder: updated.name } : n
+      )
+    );
+    if (selectedFolder === folder.name) {
+      setSelectedFolder(updated.name);
+    }
+    setEditingFolderId(null);
+  };
+
+  const handleDeleteFolder = async (folder: NoteFolder) => {
+    if (
+      !window.confirm(
+        `Xoá folder "${folder.name}"? Các ghi chú bên trong sẽ được chuyển về "Chung".`
+      )
+    ) {
+      return;
+    }
+    await deleteNoteFolder(folder);
+    setFolders((prev) => prev.filter((f) => f.id !== folder.id));
+    setNotes((prev) =>
+      prev.map((n) =>
+        n.folder === folder.name ? { ...n, folder: "Chung" } : n
+      )
+    );
+    if (selectedFolder === folder.name) {
+      setSelectedFolder(null);
+    }
+  };
+
+  // All folder names available in dropdown (saved folders + "Chung" + any existing note folders)
+  const folderOptions = useMemo(() => {
+    const set = new Set<string>(["Chung"]);
+    folders.forEach((f) => set.add(f.name));
+    notes.forEach((n) => {
+      if (n.folder) set.add(n.folder);
+    });
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [folders, notes]);
+
   const filteredNotes = notes.filter((n) => {
+    if (selectedFolder !== null && (n.folder || "Chung") !== selectedFolder) {
+      return false;
+    }
     if (filterMode !== "all" && n.mode !== filterMode) return false;
     if (
       search.trim() &&
       !n.title.toLowerCase().includes(search.toLowerCase()) &&
-      !n.folder.toLowerCase().includes(search.toLowerCase())
+      !(n.folder || "").toLowerCase().includes(search.toLowerCase())
     ) {
       return false;
     }
@@ -154,9 +259,10 @@ export default function NotesWorkspace() {
           <div className="min-w-0">
             <h1 className="font-semibold text-sm sm:text-base text-stone-900 truncate">
               Sổ tay ghi chép
+              {selectedFolder ? ` / ${selectedFolder}` : ""}
             </h1>
             <p className="hidden sm:block text-xs text-stone-500">
-              Ghi chú bài học bằng bàn phím hoặc viết vẽ kiểu iPad
+              Tổ chức folder theo công việc · Gõ phím &amp; Vẽ iPad
             </p>
           </div>
         </div>
@@ -206,12 +312,191 @@ export default function NotesWorkspace() {
 
       {/* Split Workspace */}
       <div className="flex-1 flex min-h-0 overflow-hidden">
-        {/* Left Notes List */}
+        {/* Left Panel: Folders + Notes List */}
         <div
           className={`${
             mobileShowEditor ? "hidden md:flex" : "flex"
-          } w-full md:w-72 lg:w-80 border-r border-stone-200 bg-white flex-col shrink-0`}
+          } w-full md:w-76 lg:w-84 border-r border-stone-200 bg-white flex-col shrink-0`}
         >
+          {/* Folders Section */}
+          <div className="p-3 border-b border-stone-200 space-y-2 bg-stone-50/50">
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-stone-500">
+                Thư mục ({folders.length})
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setCreatingFolder(true);
+                  setNewFolderName("");
+                }}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium text-amber-800 bg-amber-50 hover:bg-amber-100 border border-amber-200 cursor-pointer"
+              >
+                <FolderPlus className="w-3.5 h-3.5" />
+                Tạo folder
+              </button>
+            </div>
+
+            {creatingFolder && (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void handleCreateFolder();
+                }}
+                className="flex items-center gap-1.5"
+              >
+                <input
+                  type="text"
+                  value={newFolderName}
+                  onChange={(e) => setNewFolderName(e.target.value)}
+                  placeholder="Tên folder (vd: Công việc)..."
+                  autoFocus
+                  className="flex-1 min-w-0 px-2.5 py-1 rounded-lg border border-amber-300 bg-white text-xs focus:outline-none focus:ring-2 focus:ring-amber-500"
+                />
+                <button
+                  type="submit"
+                  className="p-1.5 rounded-lg bg-amber-700 text-white hover:bg-amber-800 cursor-pointer"
+                  title="Tạo"
+                >
+                  <Check className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCreatingFolder(false)}
+                  className="p-1.5 rounded-lg text-stone-500 hover:bg-stone-200 cursor-pointer"
+                  title="Huỷ"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </form>
+            )}
+
+            <div className="space-y-1 max-h-44 overflow-y-auto pr-0.5">
+              {/* All Notes */}
+              <button
+                type="button"
+                onClick={() => setSelectedFolder(null)}
+                className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer ${
+                  selectedFolder === null
+                    ? "bg-amber-100/80 text-amber-900"
+                    : "text-stone-700 hover:bg-stone-100"
+                }`}
+              >
+                <span className="flex items-center gap-2 truncate">
+                  <FolderOpen className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                  <span className="truncate">Tất cả ghi chú</span>
+                </span>
+                <span className="text-[11px] text-stone-500">
+                  {notes.length}
+                </span>
+              </button>
+
+              {folders.map((folder) => {
+                const count = notes.filter(
+                  (n) => (n.folder || "Chung") === folder.name
+                ).length;
+                const isSelected = selectedFolder === folder.name;
+                const isRenaming = editingFolderId === folder.id;
+
+                if (isRenaming) {
+                  return (
+                    <form
+                      key={folder.id}
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        void handleRenameFolder(folder);
+                      }}
+                      className="flex items-center gap-1 px-1"
+                    >
+                      <input
+                        type="text"
+                        value={editingFolderName}
+                        onChange={(e) => setEditingFolderName(e.target.value)}
+                        autoFocus
+                        className="flex-1 min-w-0 px-2 py-1 rounded-md border border-amber-300 bg-white text-xs"
+                      />
+                      <button
+                        type="submit"
+                        className="p-1 rounded bg-amber-700 text-white cursor-pointer"
+                      >
+                        <Check className="w-3 h-3" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setEditingFolderId(null)}
+                        className="p-1 rounded text-stone-500 hover:bg-stone-200 cursor-pointer"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </form>
+                  );
+                }
+
+                return (
+                  <div
+                    key={folder.id}
+                    onClick={() => setSelectedFolder(folder.name)}
+                    className={`group flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer ${
+                      isSelected
+                        ? "bg-amber-100/80 text-amber-900"
+                        : "text-stone-700 hover:bg-stone-100"
+                    }`}
+                  >
+                    <span className="flex items-center gap-2 min-w-0">
+                      {isSelected ? (
+                        <FolderOpen className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                      ) : (
+                        <Folder className="w-3.5 h-3.5 text-stone-500 shrink-0" />
+                      )}
+                      <span className="truncate">{folder.name}</span>
+                    </span>
+
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void handleCreateNote("text", folder.name);
+                        }}
+                        className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-white text-amber-700 cursor-pointer transition"
+                        title={`Tạo ghi chú trong "${folder.name}"`}
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setEditingFolderId(folder.id);
+                          setEditingFolderName(folder.name);
+                        }}
+                        className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-white text-stone-500 cursor-pointer transition"
+                        title="Đổi tên folder"
+                      >
+                        <Edit3 className="w-3 h-3" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void handleDeleteFolder(folder);
+                        }}
+                        className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-white text-rose-600 cursor-pointer transition"
+                        title="Xoá folder"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                      <span className="text-[11px] text-stone-500 ml-0.5">
+                        {count}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Search & Mode Filter */}
           <div className="p-3 border-b border-stone-200 space-y-2">
             <div className="relative">
               <Search className="w-3.5 h-3.5 text-stone-400 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -219,7 +504,7 @@ export default function NotesWorkspace() {
                 type="text"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="Tìm ghi chú, chủ đề..."
+                placeholder="Tìm file trong thư mục..."
                 className="w-full pl-8 pr-3 py-1.5 rounded-xl border border-stone-200 bg-stone-50 text-xs focus:outline-none focus:ring-2 focus:ring-amber-500"
               />
             </div>
@@ -248,6 +533,7 @@ export default function NotesWorkspace() {
             </div>
           </div>
 
+          {/* Notes List */}
           <div className="flex-1 overflow-y-auto p-2.5 space-y-2">
             {loading ? (
               <div className="py-12 flex items-center justify-center gap-2 text-xs text-stone-500">
@@ -255,12 +541,16 @@ export default function NotesWorkspace() {
                 Đang tải ghi chú...
               </div>
             ) : filteredNotes.length === 0 ? (
-              <div className="py-12 px-4 text-center text-xs text-stone-500 space-y-2">
+              <div className="py-10 px-4 text-center text-xs text-stone-500 space-y-2">
                 <FileText className="w-8 h-8 text-stone-300 mx-auto" />
-                <p>Chưa có ghi chú nào.</p>
+                <p>
+                  {selectedFolder
+                    ? `Chưa có file nào trong folder "${selectedFolder}".`
+                    : "Chưa có ghi chú nào."}
+                </p>
                 <p className="text-[11px] text-stone-400">
                   Bấm <strong>+ Gõ phím</strong> hoặc{" "}
-                  <strong>+ Vẽ iPad</strong> ở góc trên để tạo trang ghi chú mới.
+                  <strong>+ Vẽ iPad</strong> ở góc trên để tạo file mới.
                 </p>
               </div>
             ) : (
@@ -297,7 +587,7 @@ export default function NotesWorkspace() {
                           void handleDeleteNote(n);
                         }}
                         className="p-1 rounded-md text-stone-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer shrink-0"
-                        title="Xoá ghi chú"
+                        title="Xoá file"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
@@ -335,21 +625,26 @@ export default function NotesWorkspace() {
                     onChange={(e) =>
                       handleNoteChange({ ...activeNote, title: e.target.value })
                     }
-                    placeholder="Tiêu đề bài học..."
+                    placeholder="Tiêu đề file ghi chú..."
                     className="flex-1 min-w-0 px-3 py-1.5 rounded-xl border border-stone-200 bg-white text-sm sm:text-base font-semibold text-stone-900 focus:outline-none focus:ring-2 focus:ring-amber-500"
                   />
-                  <input
-                    type="text"
-                    value={activeNote.folder}
+                  <select
+                    value={activeNote.folder || "Chung"}
                     onChange={(e) =>
                       handleNoteChange({
                         ...activeNote,
                         folder: e.target.value,
                       })
                     }
-                    placeholder="Chủ đề..."
-                    className="w-24 sm:w-32 px-2.5 py-1.5 rounded-xl border border-stone-200 bg-white text-xs text-stone-700 focus:outline-none focus:ring-2 focus:ring-amber-500"
-                  />
+                    className="px-2.5 py-1.5 rounded-xl border border-stone-200 bg-white text-xs text-stone-700 focus:outline-none focus:ring-2 focus:ring-amber-500 cursor-pointer"
+                    title="Chuyển sang folder khác"
+                  >
+                    {folderOptions.map((opt) => (
+                      <option key={opt} value={opt}>
+                        📁 {opt}
+                      </option>
+                    ))}
+                  </select>
                 </div>
 
                 <div className="flex items-center gap-2 text-xs text-stone-500">
@@ -392,7 +687,9 @@ export default function NotesWorkspace() {
             <div className="flex-1 flex flex-col items-center justify-center text-center p-6 text-stone-500 space-y-3">
               <PenTool className="w-10 h-10 text-stone-300" />
               <p className="text-sm font-medium text-stone-700">
-                Chọn một ghi chú bên trái hoặc tạo ghi chú mới
+                {selectedFolder
+                  ? `Tạo file mới trong folder "${selectedFolder}"`
+                  : "Chọn một ghi chú bên trái hoặc tạo file mới"}
               </p>
               <div className="flex items-center gap-2">
                 <button

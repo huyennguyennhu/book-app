@@ -109,3 +109,13 @@ alter table public.study_notes add column if not exists canvas_data jsonb not nu
 
 alter table public.study_notes enable row level security;
 create policy "study_notes_all" on public.study_notes for all using (true) with check (true);
+
+create table if not exists public.note_folders (
+  id uuid primary key,
+  name text not null unique,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+alter table public.note_folders enable row level security;
+create policy "note_folders_all" on public.note_folders for all using (true) with check (true);
