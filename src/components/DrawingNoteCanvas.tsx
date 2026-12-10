@@ -32,8 +32,13 @@ import type {
 import { generateId } from "@/lib/storage";
 import { uploadNoteImage } from "@/lib/noteStorage";
 
-const LOGICAL_WIDTH = 1200;
-const LOGICAL_HEIGHT = 1600;
+const DEFAULT_PAGE_WIDTH = 1200;
+const DEFAULT_PAGE_HEIGHT = 1600;
+const MIN_PAGE_WIDTH = 900;
+const MAX_PAGE_WIDTH = 3600;
+const MIN_PAGE_HEIGHT = 900;
+const MAX_PAGE_HEIGHT = 5000;
+const PAGE_SIZE_STEP = 20;
 
 const PEN_COLORS = [
   "#1c1917", // Ink Black
@@ -50,6 +55,7 @@ const PAPER_LABELS: Record<PaperStyle, string> = {
   dotted: "Chấm bi",
   lined: "Kẻ ngang",
   grid: "Ô vuông",
+  checklist: "Checklist",
   blank: "Trơn",
 };
 
@@ -93,47 +99,63 @@ function drawSmoothStroke(
 function drawPaperBackground(
   ctx: CanvasRenderingContext2D,
   style: PaperStyle,
-  color: PaperColor
+  color: PaperColor,
+  width: number,
+  height: number
 ) {
   ctx.save();
   ctx.fillStyle = color === "warm" ? "#fffdf7" : "#ffffff";
-  ctx.fillRect(0, 0, LOGICAL_WIDTH, LOGICAL_HEIGHT);
+  ctx.fillRect(0, 0, width, height);
 
   if (style === "lined") {
     ctx.strokeStyle = "#e7e5e4";
     ctx.lineWidth = 1;
     const step = 48;
-    for (let y = step; y < LOGICAL_HEIGHT; y += step) {
+    for (let y = step; y < height; y += step) {
       ctx.beginPath();
       ctx.moveTo(0, y);
-      ctx.lineTo(LOGICAL_WIDTH, y);
+      ctx.lineTo(width, y);
       ctx.stroke();
     }
   } else if (style === "grid") {
     ctx.strokeStyle = "#e7e5e4";
     ctx.lineWidth = 1;
     const step = 40;
-    for (let x = step; x < LOGICAL_WIDTH; x += step) {
+    for (let x = step; x < width; x += step) {
       ctx.beginPath();
       ctx.moveTo(x, 0);
-      ctx.lineTo(x, LOGICAL_HEIGHT);
+      ctx.lineTo(x, height);
       ctx.stroke();
     }
-    for (let y = step; y < LOGICAL_HEIGHT; y += step) {
+    for (let y = step; y < height; y += step) {
       ctx.beginPath();
       ctx.moveTo(0, y);
-      ctx.lineTo(LOGICAL_WIDTH, y);
+      ctx.lineTo(width, y);
       ctx.stroke();
     }
   } else if (style === "dotted") {
     ctx.fillStyle = "#d6d3d1";
     const step = 36;
-    for (let x = step; x < LOGICAL_WIDTH; x += step) {
-      for (let y = step; y < LOGICAL_HEIGHT; y += step) {
+    for (let x = step; x < width; x += step) {
+      for (let y = step; y < height; y += step) {
         ctx.beginPath();
         ctx.arc(x, y, 1.8, 0, Math.PI * 2);
         ctx.fill();
       }
+    }
+  } else if (style === "checklist") {
+    ctx.strokeStyle = "#e7e5e4";
+    ctx.lineWidth = 1;
+    const step = 48;
+    for (let y = step; y < height; y += step) {
+      ctx.beginPath();
+      ctx.moveTo(64, y);
+      ctx.lineTo(width - 32, y);
+      ctx.stroke();
+      // checkbox
+      ctx.strokeStyle = "#d6d3d1";
+      ctx.strokeRect(28, y - 24, 18, 18);
+      ctx.strokeStyle = "#e7e5e4";
     }
   }
   ctx.restore();
@@ -143,7 +165,25 @@ export default function DrawingNoteCanvas({
   note,
   onChange,
 }: DrawingNoteCanvasProps) {
+  const noteRef = useRef(note);
+  noteRef.current = note;
   const canvasData = note.canvasData;
+  const committedPageWidth = Math.max(
+    MIN_PAGE_WIDTH,
+    Math.min(MAX_PAGE_WIDTH, canvasData.pageWidth ?? DEFAULT_PAGE_WIDTH)
+  );
+  const committedPageHeight = Math.max(
+    MIN_PAGE_HEIGHT,
+    Math.min(MAX_PAGE_HEIGHT, canvasData.pageHeight ?? DEFAULT_PAGE_HEIGHT)
+  );
+  const [pageSizePreview, setPageSizePreview] = useState<{ width: number; height: number } | null>(null);
+  const pageSizePreviewRef = useRef<{ width: number; height: number } | null>(null);
+  const setPagePreview = (v: { width: number; height: number } | null) => {
+    pageSizePreviewRef.current = v;
+    setPageSizePreview(v);
+  };
+  const pageWidth = pageSizePreview?.width ?? committedPageWidth;
+  const pageHeight = pageSizePreview?.height ?? committedPageHeight;
 
   const [tool, setTool] = useState<DrawingTool>("pen");
   const [color, setColor] = useState("#1c1917");
@@ -184,7 +224,7 @@ export default function DrawingNoteCanvas({
     anchorContentY: number;
   } | null>(null);
 
-  // Drag / resize state for images in "move" mode
+  // Drag / resize state for images in "move" mode (local preview for smoothness)
   const dragStateRef = useRef<{
     type: "move" | "resize";
     imageId: string;
@@ -195,6 +235,24 @@ export default function DrawingNoteCanvas({
     origW: number;
     origH: number;
   } | null>(null);
+  const [dragImagePreview, setDragImagePreview] = useState<{
+    id: string;
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+  } | null>(null);
+  const dragPreviewRef = useRef<{
+    id: string;
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+  } | null>(null);
+  const setDragPreview = (v: { id: string; x: number; y: number; width: number; height: number } | null) => {
+    dragPreviewRef.current = v;
+    setDragImagePreview(v);
+  };
 
   const updateCanvasData = useCallback(
     (patch: Partial<CanvasData>) => {
@@ -209,7 +267,7 @@ export default function DrawingNoteCanvas({
     [note, onChange]
   );
 
-  // Redraw vector strokes canvas whenever strokes change
+  // Redraw vector strokes canvas whenever strokes/page size change
   const redrawStrokes = useCallback(
     (extraStroke?: CanvasStroke | null) => {
       const canvas = canvasRef.current;
@@ -217,7 +275,7 @@ export default function DrawingNoteCanvas({
       const ctx = canvas.getContext("2d");
       if (!ctx) return;
 
-      ctx.clearRect(0, 0, LOGICAL_WIDTH, LOGICAL_HEIGHT);
+      ctx.clearRect(0, 0, pageWidth, pageHeight);
       for (const s of canvasData.strokes) {
         drawSmoothStroke(ctx, s);
       }
@@ -225,7 +283,7 @@ export default function DrawingNoteCanvas({
         drawSmoothStroke(ctx, extraStroke);
       }
     },
-    [canvasData.strokes]
+    [canvasData.strokes, pageWidth, pageHeight]
   );
 
   useEffect(() => {
@@ -237,8 +295,8 @@ export default function DrawingNoteCanvas({
     if (!el) return { x: 0, y: 0 };
     const rect = el.getBoundingClientRect();
     return {
-      x: ((clientX - rect.left) / rect.width) * LOGICAL_WIDTH,
-      y: ((clientY - rect.top) / rect.height) * LOGICAL_HEIGHT,
+      x: ((clientX - rect.left) / rect.width) * pageWidth,
+      y: ((clientY - rect.top) / rect.height) * pageHeight,
     };
   };
 
@@ -426,10 +484,10 @@ export default function DrawingNoteCanvas({
         const targetH = (dims.h / dims.w) * targetW;
         const anchor = lastPointerRef.current;
         const posX = anchor
-          ? Math.max(20, Math.min(LOGICAL_WIDTH - targetW - 20, anchor.x - targetW / 2))
+          ? Math.max(20, Math.min(pageWidth - targetW - 20, anchor.x - targetW / 2))
           : 120 + i * 30;
         const posY = anchor
-          ? Math.max(20, Math.min(LOGICAL_HEIGHT - targetH - 20, anchor.y - targetH / 2))
+          ? Math.max(20, Math.min(pageHeight - targetH - 20, anchor.y - targetH / 2))
           : 120 + i * 30;
 
         newImages.push({
@@ -472,12 +530,18 @@ export default function DrawingNoteCanvas({
 
   const handleExportPng = async () => {
     const out = document.createElement("canvas");
-    out.width = LOGICAL_WIDTH;
-    out.height = LOGICAL_HEIGHT;
+    out.width = pageWidth;
+    out.height = pageHeight;
     const ctx = out.getContext("2d");
     if (!ctx) return;
 
-    drawPaperBackground(ctx, canvasData.paperStyle, canvasData.paperColor);
+    drawPaperBackground(
+      ctx,
+      canvasData.paperStyle,
+      canvasData.paperColor,
+      pageWidth,
+      pageHeight
+    );
 
     for (const imgItem of canvasData.images) {
       await new Promise<void>((resolve) => {
@@ -509,7 +573,7 @@ export default function DrawingNoteCanvas({
     a.click();
   };
 
-  // Handle dragging/resizing images when in "move" mode
+  // Handle dragging/resizing images when in "move" mode (smooth: local preview, commit on pointer up)
   const handleBoardPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     const pt = toLogicalPoint(e.clientX, e.clientY);
     lastPointerRef.current = pt;
@@ -518,35 +582,50 @@ export default function DrawingNoteCanvas({
     const dx = pt.x - drag.startX;
     const dy = pt.y - drag.startY;
 
-    updateCanvasData({
-      images: canvasData.images.map((img) => {
-        if (img.id !== drag.imageId) return img;
-        if (drag.type === "move") {
-          return {
-            ...img,
-            x: Math.max(0, Math.min(LOGICAL_WIDTH - img.width, drag.origX + dx)),
-            y: Math.max(
-              0,
-              Math.min(LOGICAL_HEIGHT - img.height, drag.origY + dy)
-            ),
-          };
-        }
-        const ratio = drag.origH / drag.origW;
-        const newW = Math.max(120, Math.min(LOGICAL_WIDTH - img.x, drag.origW + dx));
-        return {
-          ...img,
-          width: newW,
-          height: newW * ratio,
-        };
-      }),
+    if (drag.type === "move") {
+      const x = Math.max(0, Math.min(pageWidth - drag.origW, drag.origX + dx));
+      const y = Math.max(0, Math.min(pageHeight - drag.origH, drag.origY + dy));
+      setDragPreview({ id: drag.imageId, x, y, width: drag.origW, height: drag.origH });
+      return;
+    }
+
+    const ratio = drag.origH / drag.origW;
+    const width = Math.max(120, Math.min(pageWidth - drag.origX, drag.origW + dx));
+    const height = width * ratio;
+    const clampedH = Math.min(height, pageHeight - drag.origY);
+    const clampedW = clampedH !== height ? clampedH / ratio : width;
+    setDragPreview({
+      id: drag.imageId,
+      x: drag.origX,
+      y: drag.origY,
+      width: clampedW,
+      height: clampedH,
     });
   };
 
   const handleBoardPointerUp = () => {
+    const drag = dragStateRef.current;
+    const preview = dragPreviewRef.current;
+    if (drag && preview && preview.id === drag.imageId) {
+      updateCanvasData({
+        images: canvasData.images.map((img) =>
+          img.id === drag.imageId
+            ? { ...img, x: preview.x, y: preview.y, width: preview.width, height: preview.height }
+            : img
+        ),
+      });
+    }
     dragStateRef.current = null;
+    setDragPreview(null);
   };
 
   // Paper CSS background pattern for crisp live display
+  const checklistSvg = encodeURIComponent(
+    `<svg xmlns='http://www.w3.org/2000/svg' width='1200' height='48'>` +
+      `<line x1='64' y1='47' x2='1168' y2='47' stroke='#e7e5e4' stroke-width='1'/>` +
+      `<rect x='28' y='23' width='18' height='18' fill='none' stroke='#d6d3d1' stroke-width='1'/>` +
+    `</svg>`
+  );
   const paperBackgroundStyle: React.CSSProperties = {
     backgroundColor: canvasData.paperColor === "warm" ? "#fffdf7" : "#ffffff",
     backgroundImage:
@@ -556,6 +635,8 @@ export default function DrawingNoteCanvas({
         ? "linear-gradient(to bottom, transparent 31px, #e7e5e4 32px)"
         : canvasData.paperStyle === "grid"
         ? "linear-gradient(to right, #e7e5e4 1px, transparent 1px), linear-gradient(to bottom, #e7e5e4 1px, transparent 1px)"
+        : canvasData.paperStyle === "checklist"
+        ? `url("data:image/svg+xml,${checklistSvg}")`
         : undefined,
     backgroundSize:
       canvasData.paperStyle === "dotted"
@@ -564,10 +645,173 @@ export default function DrawingNoteCanvas({
         ? "100% 32px"
         : canvasData.paperStyle === "grid"
         ? "28px 28px"
+        : canvasData.paperStyle === "checklist"
+        ? "100% 48px"
         : undefined,
+    backgroundRepeat: canvasData.paperStyle === "checklist" ? "repeat-y" : undefined,
   };
 
-  const baseMaxWidth = isFullscreen ? 980 : 820;
+  // Keep page height feeling consistent when widening (Samsung Notes-like horizontal expand)
+  const aspect = pageWidth / pageHeight;
+  const baseDisplayHeight = isFullscreen ? 920 : 760;
+  const baseMaxWidth = Math.max(320, Math.round(baseDisplayHeight * aspect));
+
+  const getContentMinWidth = () => {
+    let maxX = MIN_PAGE_WIDTH;
+    for (const s of canvasData.strokes) {
+      for (const p of s.points) {
+        if (p.x + 24 > maxX) maxX = p.x + 24;
+      }
+    }
+    for (const img of canvasData.images) {
+      const right = img.x + img.width + 24;
+      if (right > maxX) maxX = right;
+    }
+    return Math.min(MAX_PAGE_WIDTH, Math.ceil(maxX / PAGE_SIZE_STEP) * PAGE_SIZE_STEP);
+  };
+
+  const getContentMinHeight = () => {
+    let maxY = MIN_PAGE_HEIGHT;
+    for (const s of canvasData.strokes) {
+      for (const p of s.points) {
+        if (p.y + 24 > maxY) maxY = p.y + 24;
+      }
+    }
+    for (const img of canvasData.images) {
+      const bottom = img.y + img.height + 24;
+      if (bottom > maxY) maxY = bottom;
+    }
+    return Math.min(MAX_PAGE_HEIGHT, Math.ceil(maxY / PAGE_SIZE_STEP) * PAGE_SIZE_STEP);
+  };
+
+  const clampPageWidth = (next: number) => {
+    const minW = Math.max(MIN_PAGE_WIDTH, getContentMinWidth());
+    return Math.max(minW, Math.min(MAX_PAGE_WIDTH, Math.round(next / PAGE_SIZE_STEP) * PAGE_SIZE_STEP));
+  };
+
+  const clampPageHeight = (next: number) => {
+    const minH = Math.max(MIN_PAGE_HEIGHT, getContentMinHeight());
+    return Math.max(minH, Math.min(MAX_PAGE_HEIGHT, Math.round(next / PAGE_SIZE_STEP) * PAGE_SIZE_STEP));
+  };
+
+  const widthDragRef = useRef<{
+    startClientX: number;
+    startWidth: number;
+    startBoardWidthPx: number;
+  } | null>(null);
+
+  const heightDragRef = useRef<{
+    startClientY: number;
+    startHeight: number;
+    startBoardHeightPx: number;
+  } | null>(null);
+
+  const handleWidthHandlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!boardRef.current) return;
+    const rect = boardRef.current.getBoundingClientRect();
+    widthDragRef.current = {
+      startClientX: e.clientX,
+      startWidth: pageWidth,
+      startBoardWidthPx: rect.width || 1,
+    };
+    setPagePreview({ width: pageWidth, height: pageHeight });
+    e.currentTarget.setPointerCapture(e.pointerId);
+  };
+
+  const handleWidthHandlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const drag = widthDragRef.current;
+    if (!drag) return;
+    const logicalPerPx = drag.startWidth / drag.startBoardWidthPx;
+    const dxLogical = (e.clientX - drag.startClientX) * logicalPerPx;
+    const nextW = clampPageWidth(drag.startWidth + dxLogical);
+    setPagePreview({ width: nextW, height: pageSizePreviewRef.current?.height ?? pageHeight });
+  };
+
+  const handleWidthHandlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    const drag = widthDragRef.current;
+    const preview = pageSizePreviewRef.current;
+    widthDragRef.current = null;
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
+    if (drag && preview) {
+      updateCanvasData({ pageWidth: preview.width, pageHeight: preview.height });
+    }
+    setPagePreview(null);
+  };
+
+  const handleHeightHandlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!boardRef.current) return;
+    const rect = boardRef.current.getBoundingClientRect();
+    heightDragRef.current = {
+      startClientY: e.clientY,
+      startHeight: pageHeight,
+      startBoardHeightPx: rect.height || 1,
+    };
+    setPagePreview({ width: pageWidth, height: pageHeight });
+    e.currentTarget.setPointerCapture(e.pointerId);
+  };
+
+  const handleHeightHandlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const drag = heightDragRef.current;
+    if (!drag) return;
+    const logicalPerPx = drag.startHeight / drag.startBoardHeightPx;
+    const dyLogical = (e.clientY - drag.startClientY) * logicalPerPx;
+    const nextH = clampPageHeight(drag.startHeight + dyLogical);
+    setPagePreview({ width: pageSizePreviewRef.current?.width ?? pageWidth, height: nextH });
+  };
+
+  const handleHeightHandlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    const drag = heightDragRef.current;
+    const preview = pageSizePreviewRef.current;
+    heightDragRef.current = null;
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
+    if (drag && preview) {
+      updateCanvasData({ pageWidth: preview.width, pageHeight: preview.height });
+    }
+    setPagePreview(null);
+  };
+
+  const handleCornerPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!boardRef.current) return;
+    const rect = boardRef.current.getBoundingClientRect();
+    widthDragRef.current = {
+      startClientX: e.clientX,
+      startWidth: pageWidth,
+      startBoardWidthPx: rect.width || 1,
+    };
+    heightDragRef.current = {
+      startClientY: e.clientY,
+      startHeight: pageHeight,
+      startBoardHeightPx: rect.height || 1,
+    };
+    setPagePreview({ width: pageWidth, height: pageHeight });
+    e.currentTarget.setPointerCapture(e.pointerId);
+  };
+
+  const handleCornerPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const wDrag = widthDragRef.current;
+    const hDrag = heightDragRef.current;
+    if (!wDrag || !hDrag) return;
+    const wPerPx = wDrag.startWidth / wDrag.startBoardWidthPx;
+    const hPerPx = hDrag.startHeight / hDrag.startBoardHeightPx;
+    const nextW = clampPageWidth(wDrag.startWidth + (e.clientX - wDrag.startClientX) * wPerPx);
+    const nextH = clampPageHeight(hDrag.startHeight + (e.clientY - hDrag.startClientY) * hPerPx);
+    setPagePreview({ width: nextW, height: nextH });
+  };
+
+  const handleCornerPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    const preview = pageSizePreviewRef.current;
+    widthDragRef.current = null;
+    heightDragRef.current = null;
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
+    if (preview) updateCanvasData({ pageWidth: preview.width, pageHeight: preview.height });
+    setPagePreview(null);
+  };
 
   return (
     <div
@@ -947,13 +1191,19 @@ export default function DrawingNoteCanvas({
             ...paperBackgroundStyle,
             width: `${zoom * 100}%`,
             maxWidth: `${Math.round(baseMaxWidth * zoom)}px`,
+            aspectRatio: `${pageWidth} / ${pageHeight}`,
           }}
-          className="relative mx-auto shrink-0 aspect-[3/4] rounded-xl shadow-lg border border-stone-300 overflow-hidden select-none"
+          className="relative mx-auto shrink-0 rounded-xl shadow-lg border border-stone-300 overflow-hidden select-none"
         >
           {/* Layer 1: Pasted / Uploaded Images (underneath strokes!) */}
           <div className="absolute inset-0">
             {canvasData.images.map((img) => {
               const isSelected = tool === "move" && selectedImageId === img.id;
+              const preview = dragImagePreview?.id === img.id ? dragImagePreview : null;
+              const renderX = preview?.x ?? img.x;
+              const renderY = preview?.y ?? img.y;
+              const renderW = preview?.width ?? img.width;
+              const renderH = preview?.height ?? img.height;
               return (
                 <div
                   key={img.id}
@@ -972,12 +1222,13 @@ export default function DrawingNoteCanvas({
                       origW: img.width,
                       origH: img.height,
                     };
+                    setDragPreview({ id: img.id, x: img.x, y: img.y, width: img.width, height: img.height });
                   }}
                   style={{
-                    left: `${(img.x / LOGICAL_WIDTH) * 100}%`,
-                    top: `${(img.y / LOGICAL_HEIGHT) * 100}%`,
-                    width: `${(img.width / LOGICAL_WIDTH) * 100}%`,
-                    height: `${(img.height / LOGICAL_HEIGHT) * 100}%`,
+                    left: `${(renderX / pageWidth) * 100}%`,
+                    top: `${(renderY / pageHeight) * 100}%`,
+                    width: `${(renderW / pageWidth) * 100}%`,
+                    height: `${(renderH / pageHeight) * 100}%`,
                   }}
                   className={`absolute ${
                     tool === "move"
@@ -1031,6 +1282,7 @@ export default function DrawingNoteCanvas({
                             origW: img.width,
                             origH: img.height,
                           };
+                          setDragPreview({ id: img.id, x: img.x, y: img.y, width: img.width, height: img.height });
                         }}
                         className="absolute -bottom-2 -right-2 w-5 h-5 rounded-full bg-amber-700 border-2 border-white shadow cursor-nwse-resize z-20"
                         title="Kéo để đổi kích thước"
@@ -1045,8 +1297,8 @@ export default function DrawingNoteCanvas({
           {/* Layer 2: Vector Handwriting & Highlighter Canvas (ALWAYS ON TOP of images!) */}
           <canvas
             ref={canvasRef}
-            width={LOGICAL_WIDTH}
-            height={LOGICAL_HEIGHT}
+            width={pageWidth}
+            height={pageHeight}
             onPointerDown={handlePointerDown}
             onPointerMove={handlePointerMove}
             onPointerUp={handlePointerUp}
@@ -1059,6 +1311,47 @@ export default function DrawingNoteCanvas({
                 : "cursor-crosshair touch-none"
             }`}
           />
+
+          {/* Drag handles to expand/shrink page width/height (Samsung Notes-like) */}
+          <div
+            onPointerDown={handleWidthHandlePointerDown}
+            onPointerMove={handleWidthHandlePointerMove}
+            onPointerUp={handleWidthHandlePointerUp}
+            onPointerCancel={handleWidthHandlePointerUp}
+            className="absolute top-0 right-0 h-full w-5 sm:w-4 cursor-ew-resize touch-none z-30 flex items-center justify-center group"
+            title="Kéo để tăng/giảm độ rộng trang giấy"
+            aria-label="Kéo để thay đổi độ rộng trang giấy"
+          >
+            <div className="h-16 w-1.5 rounded-full bg-amber-500/50 group-hover:bg-amber-600/80 group-active:bg-amber-700/90 shadow-sm" />
+          </div>
+
+          <div
+            onPointerDown={handleHeightHandlePointerDown}
+            onPointerMove={handleHeightHandlePointerMove}
+            onPointerUp={handleHeightHandlePointerUp}
+            onPointerCancel={handleHeightHandlePointerUp}
+            className="absolute bottom-0 left-0 w-full h-5 sm:h-4 cursor-ns-resize touch-none z-30 flex items-center justify-center group"
+            title="Kéo để tăng/giảm độ dài trang giấy"
+            aria-label="Kéo để thay đổi độ dài trang giấy"
+          >
+            <div className="w-16 h-1.5 rounded-full bg-amber-500/50 group-hover:bg-amber-600/80 group-active:bg-amber-700/90 shadow-sm" />
+          </div>
+
+          <div
+            onPointerDown={handleCornerPointerDown}
+            onPointerMove={handleCornerPointerMove}
+            onPointerUp={handleCornerPointerUp}
+            onPointerCancel={handleCornerPointerUp}
+            className="absolute bottom-0 right-0 w-7 h-7 sm:w-6 sm:h-6 cursor-nwse-resize touch-none z-40 flex items-end justify-end p-1"
+            title="Kéo để tăng/giảm cả độ rộng và độ dài trang giấy"
+            aria-label="Kéo để thay đổi cả độ rộng và độ dài trang giấy"
+          >
+            <div className="w-3.5 h-3.5 border-r-2 border-b-2 border-amber-600/70 rounded-br-[2px] bg-amber-100/40" />
+          </div>
+
+          <div className="absolute top-2 right-2 z-20 pointer-events-none rounded-full bg-white/85 border border-stone-200 px-2 py-0.5 text-[10px] text-stone-500 shadow-sm">
+            {pageWidth} × {pageHeight}px
+          </div>
 
           {canvasData.images.length === 0 && canvasData.strokes.length === 0 && (
             <div className="absolute inset-0 pointer-events-none flex items-center justify-center p-6 text-center">

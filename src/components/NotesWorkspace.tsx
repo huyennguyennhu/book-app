@@ -65,7 +65,79 @@ export default function NotesWorkspace() {
   const [editingFolderId, setEditingFolderId] = useState<string | null>(null);
   const [editingFolderName, setEditingFolderName] = useState("");
 
-  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const saveTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+  const notesRef = useRef<StudyNote[]>([]);
+  const dirtyRevRef = useRef<Map<string, number>>(new Map());
+  const savedRevRef = useRef<Map<string, number>>(new Map());
+  const inFlightRef = useRef<Set<string>>(new Set());
+  const pendingSaveRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    notesRef.current = notes;
+  }, [notes]);
+
+  const [saveError, setSaveError] = useState<string | null>(null);
+
+  const flushSave = useCallback(async (noteId: string) => {
+    if (inFlightRef.current.has(noteId)) {
+      pendingSaveRef.current.add(noteId);
+      return;
+    }
+    const note = notesRef.current.find((n) => n.id === noteId);
+    if (!note) return;
+    const rev = dirtyRevRef.current.get(noteId) ?? 0;
+    const savedRev = savedRevRef.current.get(noteId) ?? 0;
+    if (rev === savedRev) return;
+
+    inFlightRef.current.add(noteId);
+    setSaving(true);
+    setSaveError(null);
+    try {
+      await upsertStudyNote(note);
+      // Only mark clean if no newer local edits happened while saving.
+      if ((dirtyRevRef.current.get(noteId) ?? 0) === rev) {
+        savedRevRef.current.set(noteId, rev);
+      }
+      setSavedNotice(true);
+      setTimeout(() => setSavedNotice(false), 1200);
+    } catch (err) {
+      console.error("Save note failed:", err);
+      setSaveError("Lưu thất bại, sẽ thử lại...");
+      // Keep dirty state and retry shortly (without losing latest in-memory edits).
+      setTimeout(() => {
+        pendingSaveRef.current.add(noteId);
+        void flushSave(noteId);
+      }, 1500);
+    } finally {
+      inFlightRef.current.delete(noteId);
+      const latestRev = dirtyRevRef.current.get(noteId) ?? 0;
+      const latestSaved = savedRevRef.current.get(noteId) ?? 0;
+      const needsAnother = pendingSaveRef.current.has(noteId) || latestRev !== latestSaved;
+      pendingSaveRef.current.delete(noteId);
+      if (needsAnother) {
+        // Save the latest snapshot (user may have typed during the previous save).
+        void flushSave(noteId);
+      } else {
+        // Only clear "saving" when nothing else is dirty/in-flight.
+        const anyDirty = Array.from(dirtyRevRef.current.keys()).some((id) => {
+          const r = dirtyRevRef.current.get(id) ?? 0;
+          const s = savedRevRef.current.get(id) ?? 0;
+          return r !== s || inFlightRef.current.has(id);
+        });
+        if (!anyDirty) setSaving(false);
+      }
+    }
+  }, []);
+
+  const scheduleSave = useCallback((noteId: string, delay = 700) => {
+    const existing = saveTimersRef.current.get(noteId);
+    if (existing) clearTimeout(existing);
+    const timer = setTimeout(() => {
+      saveTimersRef.current.delete(noteId);
+      void flushSave(noteId);
+    }, delay);
+    saveTimersRef.current.set(noteId, timer);
+  }, [flushSave]);
 
   const loadData = useCallback(async () => {
     try {
@@ -76,6 +148,11 @@ export default function NotesWorkspace() {
         listNoteFolders(),
       ]);
       setNotes(notesData);
+      notesRef.current = notesData;
+      const revMap = new Map<string, number>();
+      notesData.forEach((n) => revMap.set(n.id, 0));
+      dirtyRevRef.current = revMap;
+      savedRevRef.current = new Map(revMap);
       setFolders(foldersData);
       setExpandedFolders(new Set(foldersData.map((f) => f.id)));
       if (notesData.length > 0) {
@@ -89,32 +166,55 @@ export default function NotesWorkspace() {
   useEffect(() => {
     void loadData();
     return () => {
-      if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+      for (const t of saveTimersRef.current.values()) clearTimeout(t);
+      saveTimersRef.current.clear();
+      // Best-effort flush of latest in-memory note snapshots.
+      for (const n of notesRef.current) {
+        const rev = dirtyRevRef.current.get(n.id) ?? 0;
+        const savedRev = savedRevRef.current.get(n.id) ?? 0;
+        if (rev !== savedRev) {
+          void upsertStudyNote(n);
+        }
+      }
     };
   }, [loadData]);
 
-  const persistNote = useCallback(async (note: StudyNote) => {
-    try {
-      setSaving(true);
-      const saved = await upsertStudyNote(note);
-      setNotes((prev) =>
-        prev.map((n) => (n.id === saved.id ? saved : n))
-      );
-      setSavedNotice(true);
-      setTimeout(() => setSavedNotice(false), 1500);
-    } finally {
-      setSaving(false);
-    }
+  useEffect(() => {
+    const flushDirty = () => {
+      for (const n of notesRef.current) {
+        const rev = dirtyRevRef.current.get(n.id) ?? 0;
+        const savedRev = savedRevRef.current.get(n.id) ?? 0;
+        if (rev !== savedRev) void upsertStudyNote(n);
+      }
+    };
+    const onVis = () => { if (document.visibilityState === "hidden") flushDirty(); };
+    window.addEventListener("beforeunload", flushDirty);
+    document.addEventListener("visibilitychange", onVis);
+    return () => {
+      window.removeEventListener("beforeunload", flushDirty);
+      document.removeEventListener("visibilitychange", onVis);
+    };
   }, []);
 
+  const persistNoteNow = useCallback(async (note: StudyNote) => {
+    // Flush a specific note immediately (used by "Lưu ngay").
+    notesRef.current = notesRef.current.map((n) => (n.id === note.id ? note : n));
+    const existing = saveTimersRef.current.get(note.id);
+    if (existing) {
+      clearTimeout(existing);
+      saveTimersRef.current.delete(note.id);
+    }
+    dirtyRevRef.current.set(note.id, (dirtyRevRef.current.get(note.id) ?? 0) + 1);
+    setNotes((prev) => prev.map((n) => (n.id === note.id ? note : n)));
+    await flushSave(note.id);
+  }, [flushSave]);
+
   const handleNoteChange = (updated: StudyNote) => {
-    setNotes((prev) =>
-      prev.map((n) => (n.id === updated.id ? updated : n))
-    );
-    if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
-    saveTimerRef.current = setTimeout(() => {
-      void persistNote(updated);
-    }, 600);
+    // Update local state immediately; save the latest snapshot from ref (not stale closure).
+    notesRef.current = notesRef.current.map((n) => (n.id === updated.id ? updated : n));
+    dirtyRevRef.current.set(updated.id, (dirtyRevRef.current.get(updated.id) ?? 0) + 1);
+    setNotes((prev) => prev.map((n) => (n.id === updated.id ? updated : n)));
+    scheduleSave(updated.id);
   };
 
   const handleCreateNote = async (
@@ -139,6 +239,9 @@ export default function NotesWorkspace() {
       updatedAt: now,
     };
     const saved = await upsertStudyNote(created);
+    notesRef.current = [saved, ...notesRef.current];
+    dirtyRevRef.current.set(saved.id, 0);
+    savedRevRef.current.set(saved.id, 0);
     setNotes((prev) => [saved, ...prev]);
     setActiveId(saved.id);
     if (folderOverride) {
@@ -153,7 +256,13 @@ export default function NotesWorkspace() {
 
   const handleDeleteNote = async (note: StudyNote) => {
     if (!window.confirm(`Xoá ghi chú "${note.title}"?`)) return;
+    const t = saveTimersRef.current.get(note.id);
+    if (t) { clearTimeout(t); saveTimersRef.current.delete(note.id); }
+    dirtyRevRef.current.delete(note.id);
+    savedRevRef.current.delete(note.id);
+    pendingSaveRef.current.delete(note.id);
     await deleteStudyNote(note.id);
+    notesRef.current = notesRef.current.filter((n) => n.id !== note.id);
     setNotes((prev) => {
       const next = prev.filter((n) => n.id !== note.id);
       if (activeId === note.id) {
@@ -751,6 +860,15 @@ export default function NotesWorkspace() {
                       <Loader2 className="w-3.5 h-3.5 animate-spin" />
                       Đang lưu...
                     </span>
+                  ) : saveError ? (
+                    <button
+                      type="button"
+                      onClick={() => void persistNoteNow(activeNote)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-rose-200 bg-rose-50 text-rose-700 cursor-pointer"
+                      title={saveError}
+                    >
+                      Lưu lỗi - thử lại
+                    </button>
                   ) : savedNotice ? (
                     <span className="inline-flex items-center gap-1 text-emerald-700">
                       <Check className="w-3.5 h-3.5" />
@@ -759,7 +877,7 @@ export default function NotesWorkspace() {
                   ) : (
                     <button
                       type="button"
-                      onClick={() => void persistNote(activeNote)}
+                      onClick={() => void persistNoteNow(activeNote)}
                       className="px-2.5 py-1 rounded-lg border border-stone-200 bg-white hover:bg-stone-50 text-stone-700 cursor-pointer"
                     >
                       Lưu ngay

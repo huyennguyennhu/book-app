@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Bold,
   CheckSquare,
@@ -85,12 +85,40 @@ export default function TypedNoteEditor({
   }>({ blockIndex: 0, start: 0, end: 0 });
   const textareaRefs = useRef<Map<number, HTMLTextAreaElement>>(new Map());
 
-  const blocks = useMemo(() => parseBlocks(note.content), [note.content]);
+  const noteRef = useRef(note);
+  noteRef.current = note;
+
+  const [blocks, setBlocks] = useState<Block[]>(() => parseBlocks(note.content));
+  const blocksRef = useRef<Block[]>(blocks);
+  const lastSyncedContentRef = useRef(note.content);
+  const lastNoteIdRef = useRef(note.id);
+
+  useEffect(() => {
+    // Sync when switching notes or when external content changes (e.g. load/other source).
+    if (note.id !== lastNoteIdRef.current) {
+      lastNoteIdRef.current = note.id;
+      const parsed = parseBlocks(note.content);
+      setBlocks(parsed);
+      blocksRef.current = parsed;
+      lastSyncedContentRef.current = note.content;
+      return;
+    }
+    if (note.content !== lastSyncedContentRef.current) {
+      const parsed = parseBlocks(note.content);
+      setBlocks(parsed);
+      blocksRef.current = parsed;
+      lastSyncedContentRef.current = note.content;
+    }
+  }, [note.id, note.content]);
 
   const commitBlocks = (nextBlocks: Block[]) => {
+    setBlocks(nextBlocks);
+    blocksRef.current = nextBlocks;
+    const content = serializeBlocks(nextBlocks);
+    lastSyncedContentRef.current = content;
     onChange({
-      ...note,
-      content: serializeBlocks(nextBlocks),
+      ...noteRef.current,
+      content,
     });
   };
 
@@ -135,12 +163,12 @@ export default function TypedNoteEditor({
 
       const uploaded: Block[] = [];
       for (const file of imageFiles) {
-        const url = await uploadNoteImage(file, note.id);
+        const url = await uploadNoteImage(file, noteRef.current.id);
         uploaded.push({ type: "image", caption: "", url });
       }
 
       const { blockIndex, start, end } = activeCursorRef.current;
-      const currentBlocks = parseBlocks(note.content);
+      const currentBlocks = [...blocksRef.current];
       const targetIdx =
         currentBlocks[blockIndex]?.type === "text"
           ? blockIndex
@@ -149,21 +177,29 @@ export default function TypedNoteEditor({
       const target = currentBlocks[targetIdx];
       const nextBlocks: Block[] = [];
 
-      currentBlocks.forEach((b, idx) => {
-        if (idx !== targetIdx) {
-          nextBlocks.push(b);
-          return;
-        }
-        if (b.type === "text") {
-          const before = b.text.slice(0, start).trimEnd();
-          const after = b.text.slice(end).trimStart();
-          if (before) nextBlocks.push({ type: "text", text: before });
-          nextBlocks.push(...uploaded);
-          nextBlocks.push({ type: "text", text: after });
-        } else {
-          nextBlocks.push(b, ...uploaded);
-        }
-      });
+      if (!target) {
+        nextBlocks.push(...uploaded, { type: "text", text: "" });
+      } else {
+        currentBlocks.forEach((b, idx) => {
+          if (idx !== targetIdx) {
+            nextBlocks.push(b);
+            return;
+          }
+          if (b.type === "text") {
+            const before = b.text.slice(0, Math.max(0, start)).trimEnd();
+            const after = b.text.slice(Math.max(0, end)).trimStart();
+            if (before) nextBlocks.push({ type: "text", text: before });
+            nextBlocks.push(...uploaded);
+            nextBlocks.push({ type: "text", text: after });
+          } else {
+            nextBlocks.push(b, ...uploaded);
+          }
+        });
+      }
+
+      if (nextBlocks.length === 0 || nextBlocks[nextBlocks.length - 1]?.type !== "text") {
+        nextBlocks.push({ type: "text", text: "" });
+      }
 
       commitBlocks(nextBlocks);
     } catch (err) {

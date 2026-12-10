@@ -1,7 +1,7 @@
 export type StudyNoteMode = "text" | "canvas";
-export type PaperStyle = "blank" | "lined" | "dotted" | "grid";
+export type PaperStyle = "blank" | "lined" | "dotted" | "grid" | "checklist";
 export type PaperColor = "white" | "warm";
-export type DrawingTool = "pen" | "highlighter" | "eraser" | "move";
+export type DrawingTool = "pen" | "highlighter" | "eraser" | "move" | "select";
 
 export interface NoteImageItem {
   id: string;
@@ -37,6 +37,10 @@ export interface CanvasData {
   paperColor: PaperColor;
   strokes: CanvasStroke[];
   images: CanvasImageItem[];
+  /** Logical page width in px (default 1200). Allows widening the page like Samsung Notes. */
+  pageWidth?: number;
+  /** Logical page height in px (default 1600). */
+  pageHeight?: number;
 }
 
 export interface NoteFolder {
@@ -64,4 +68,6 @@ export const DEFAULT_CANVAS_DATA: CanvasData = {
   paperColor: "warm",
   strokes: [],
   images: [],
+  pageWidth: 1200,
+  pageHeight: 1600,
 };

@@ -85,6 +85,74 @@ export async function deleteStudyNote(id: string): Promise<void> {
   await idbDelete("study_notes", id);
 }
 
+async function blobToDataUrl(file: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(file);
+  });
+}
+
+async function compressImageIfNeeded(file: File | Blob): Promise<{ blob: Blob; ext: string; contentType: string }> {
+  const type = file.type || "image/png";
+  // Skip GIF/SVG to preserve animation/vector behavior.
+  if (type.includes("gif") || type.includes("svg")) {
+    return { blob: file, ext: type.includes("svg") ? "svg" : "gif", contentType: type };
+  }
+
+  // Only compress raster images in browser contexts.
+  if (typeof window === "undefined" || !type.startsWith("image/")) {
+    const ext = type.includes("/") ? type.split("/")[1].replace(/[^a-zA-Z0-9]/g, "") || "png" : "png";
+    return { blob: file, ext, contentType: type };
+  }
+
+  try {
+    const url = URL.createObjectURL(file);
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error("Image load failed"));
+      el.src = url;
+    });
+    const maxDim = 1800;
+    const scale = Math.min(1, maxDim / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
+    const targetW = Math.max(1, Math.round((img.naturalWidth || 1) * scale));
+    const targetH = Math.max(1, Math.round((img.naturalHeight || 1) * scale));
+    // If already small and not jpeg-heavy, keep original to avoid quality loss.
+    const originalBytes = (file as File).size ?? 0;
+    if (scale === 1 && originalBytes > 0 && originalBytes < 900_000) {
+      URL.revokeObjectURL(url);
+      const ext = type.includes("/") ? type.split("/")[1].replace(/[^a-zA-Z0-9]/g, "") || "png" : "png";
+      return { blob: file, ext, contentType: type };
+    }
+
+    const canvas = document.createElement("canvas");
+    canvas.width = targetW;
+    canvas.height = targetH;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("No canvas context");
+    ctx.drawImage(img, 0, 0, targetW, targetH);
+    URL.revokeObjectURL(url);
+
+    const preferJpeg = type.includes("jpeg") || type.includes("jpg") || type.includes("webp");
+    const outType = preferJpeg ? "image/jpeg" : "image/jpeg"; // normalize for size/perf
+    const quality = 0.84;
+    const blob = await new Promise<Blob>((resolve, reject) => {
+      canvas.toBlob((b) => (b ? resolve(b) : reject(new Error("toBlob failed"))), outType, quality);
+    });
+    // Use compressed only when it helps.
+    if (originalBytes > 0 && blob.size > originalBytes * 0.95) {
+      const ext = type.includes("/") ? type.split("/")[1].replace(/[^a-zA-Z0-9]/g, "") || "png" : "png";
+      return { blob: file, ext, contentType: type };
+    }
+    return { blob, ext: "jpg", contentType: outType };
+  } catch {
+    const ext = type.includes("/") ? type.split("/")[1].replace(/[^a-zA-Z0-9]/g, "") || "png" : "png";
+    return { blob: file, ext, contentType: type };
+  }
+}
+
 /**
  * Upload an image file (from file input or clipboard paste) to Supabase Storage (`note-images`)
  * or convert to Data URL in Local IndexedDB mode.
@@ -93,17 +161,14 @@ export async function uploadNoteImage(
   file: File | Blob,
   noteId: string
 ): Promise<string> {
+  const prepared = await compressImageIfNeeded(file);
   const sb = getSupabaseClient();
   if (sb) {
-    const ext =
-      file.type && file.type.includes("/")
-        ? file.type.split("/")[1].replace(/[^a-zA-Z0-9]/g, "")
-        : "png";
-    const path = `${noteId}/${generateId()}.${ext || "png"}`;
+    const path = `${noteId}/${generateId()}.${prepared.ext || "png"}`;
     const { error } = await sb.storage
       .from("note-images")
-      .upload(path, file, {
-        contentType: file.type || "image/png",
+      .upload(path, prepared.blob, {
+        contentType: prepared.contentType || "image/png",
         upsert: false,
       });
     if (error) throw error;
@@ -111,12 +176,7 @@ export async function uploadNoteImage(
     return data.publicUrl;
   }
 
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result));
-    reader.onerror = () => reject(reader.error);
-    reader.readAsDataURL(file);
-  });
+  return blobToDataUrl(prepared.blob);
 }
 
 // ---------- Note Folders ----------
