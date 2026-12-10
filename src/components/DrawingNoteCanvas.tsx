@@ -188,7 +188,8 @@ export default function DrawingNoteCanvas({
   const [tool, setTool] = useState<DrawingTool>("pen");
   const [color, setColor] = useState("#1c1917");
   const [size, setSize] = useState(4);
-  const [redoStack, setRedoStack] = useState<CanvasStroke[]>([]);
+  const [undoStack, setUndoStack] = useState<CanvasStroke[][]>([]);
+  const [redoStack, setRedoStack] = useState<CanvasStroke[][]>([]);
   const [selectedImageId, setSelectedImageId] = useState<string | null>(null);
   const [uploadingImage, setUploadingImage] = useState(false);
   const [zoom, setZoom] = useState(1);
@@ -212,6 +213,24 @@ export default function DrawingNoteCanvas({
   const activeStrokeRef = useRef<CanvasStroke | null>(null);
   const isDrawingRef = useRef(false);
   const lastPointerRef = useRef<CanvasPoint | null>(null);
+  const eraseGestureSnapshotTakenRef = useRef(false);
+  const strokesRef = useRef<CanvasStroke[]>(canvasData.strokes);
+
+  useEffect(() => {
+    strokesRef.current = canvasData.strokes;
+  }, [canvasData.strokes]);
+
+  useEffect(() => {
+    // Reset transient history when switching notes (component is not keyed by note id).
+    setUndoStack([]);
+    setRedoStack([]);
+    activeStrokeRef.current = null;
+    isDrawingRef.current = false;
+    eraseGestureSnapshotTakenRef.current = false;
+    dragStateRef.current = null;
+    setDragPreview(null);
+    setPagePreview(null);
+  }, [note.id]);
 
   // 2-finger pinch-to-zoom & pan state (for phone/tablet)
   const activePointersRef = useRef<
@@ -256,15 +275,16 @@ export default function DrawingNoteCanvas({
 
   const updateCanvasData = useCallback(
     (patch: Partial<CanvasData>) => {
+      const current = noteRef.current;
       onChange({
-        ...note,
+        ...current,
         canvasData: {
-          ...note.canvasData,
+          ...current.canvasData,
           ...patch,
         },
       });
     },
-    [note, onChange]
+    [onChange]
   );
 
   // Redraw vector strokes canvas whenever strokes/page size change
@@ -302,12 +322,17 @@ export default function DrawingNoteCanvas({
 
   const eraseNearPoint = (pt: CanvasPoint) => {
     const threshold = 24;
-    const remaining = canvasData.strokes.filter((s) =>
-      s.points.every(
-        (p) => Math.hypot(p.x - pt.x, p.y - pt.y) > threshold
-      )
+    const base = strokesRef.current;
+    const remaining = base.filter((s) =>
+      s.points.every((p) => Math.hypot(p.x - pt.x, p.y - pt.y) > threshold)
     );
-    if (remaining.length !== canvasData.strokes.length) {
+    if (remaining.length !== base.length) {
+      if (!eraseGestureSnapshotTakenRef.current) {
+        setUndoStack((prev) => [...prev.slice(-49), base]);
+        eraseGestureSnapshotTakenRef.current = true;
+      }
+      setRedoStack([]);
+      strokesRef.current = remaining;
       updateCanvasData({ strokes: remaining });
     }
   };
@@ -351,6 +376,7 @@ export default function DrawingNoteCanvas({
 
     if (tool === "eraser") {
       isDrawingRef.current = true;
+      eraseGestureSnapshotTakenRef.current = false;
       eraseNearPoint(pt);
       return;
     }
@@ -426,33 +452,38 @@ export default function DrawingNoteCanvas({
 
     if (!isDrawingRef.current) return;
     isDrawingRef.current = false;
+    eraseGestureSnapshotTakenRef.current = false;
 
     if (activeStrokeRef.current) {
       const finished = activeStrokeRef.current;
       activeStrokeRef.current = null;
+      const base = strokesRef.current;
+      setUndoStack((prev) => [...prev.slice(-49), base]);
       setRedoStack([]);
-      updateCanvasData({
-        strokes: [...canvasData.strokes, finished],
-      });
+      const next = [...base, finished];
+      strokesRef.current = next;
+      updateCanvasData({ strokes: next });
     }
   };
 
   const handleUndo = () => {
-    if (canvasData.strokes.length === 0) return;
-    const last = canvasData.strokes[canvasData.strokes.length - 1];
-    setRedoStack((prev) => [...prev, last]);
-    updateCanvasData({
-      strokes: canvasData.strokes.slice(0, -1),
-    });
+    if (undoStack.length === 0) return;
+    const previous = undoStack[undoStack.length - 1];
+    const current = strokesRef.current;
+    setUndoStack((prev) => prev.slice(0, -1));
+    setRedoStack((prev) => [...prev, current]);
+    strokesRef.current = previous;
+    updateCanvasData({ strokes: previous });
   };
 
   const handleRedo = () => {
     if (redoStack.length === 0) return;
     const next = redoStack[redoStack.length - 1];
+    const current = strokesRef.current;
     setRedoStack((prev) => prev.slice(0, -1));
-    updateCanvasData({
-      strokes: [...canvasData.strokes, next],
-    });
+    setUndoStack((prev) => [...prev, current]);
+    strokesRef.current = next;
+    updateCanvasData({ strokes: next });
   };
 
   const addImageToCanvas = async (files: FileList | File[]) => {
@@ -1085,7 +1116,7 @@ export default function DrawingNoteCanvas({
 
           <button
             type="button"
-            disabled={canvasData.strokes.length === 0}
+            disabled={undoStack.length === 0}
             onClick={handleUndo}
             className="p-1.5 rounded-lg border border-stone-200 bg-white hover:bg-stone-50 disabled:opacity-40 cursor-pointer"
             title="Hoàn tác"
