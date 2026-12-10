@@ -166,11 +166,23 @@ export default function DrawingNoteCanvas({
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const boardRef = useRef<HTMLDivElement | null>(null);
+  const viewportRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const activeStrokeRef = useRef<CanvasStroke | null>(null);
   const isDrawingRef = useRef(false);
   const lastPointerRef = useRef<CanvasPoint | null>(null);
+
+  // 2-finger pinch-to-zoom & pan state (for phone/tablet)
+  const activePointersRef = useRef<
+    Map<number, { clientX: number; clientY: number }>
+  >(new Map());
+  const pinchStateRef = useRef<{
+    startDist: number;
+    startZoom: number;
+    anchorContentX: number;
+    anchorContentY: number;
+  } | null>(null);
 
   // Drag / resize state for images in "move" mode
   const dragStateRef = useRef<{
@@ -243,8 +255,40 @@ export default function DrawingNoteCanvas({
   };
 
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (tool === "move") return;
+    activePointersRef.current.set(e.pointerId, {
+      clientX: e.clientX,
+      clientY: e.clientY,
+    });
     e.currentTarget.setPointerCapture(e.pointerId);
+
+    // 2 fingers down -> enter Pinch-to-Zoom + Pan mode and cancel any accidental 1-finger dot
+    if (activePointersRef.current.size >= 2) {
+      if (isDrawingRef.current) {
+        isDrawingRef.current = false;
+        activeStrokeRef.current = null;
+        redrawStrokes(null);
+      }
+      const pts = Array.from(activePointersRef.current.values());
+      const dist = Math.hypot(
+        pts[0].clientX - pts[1].clientX,
+        pts[0].clientY - pts[1].clientY
+      );
+      const midX = (pts[0].clientX + pts[1].clientX) / 2;
+      const midY = (pts[0].clientY + pts[1].clientY) / 2;
+      const vp = viewportRef.current;
+      if (vp && dist > 0) {
+        const vpRect = vp.getBoundingClientRect();
+        pinchStateRef.current = {
+          startDist: dist,
+          startZoom: zoom,
+          anchorContentX: vp.scrollLeft + (midX - vpRect.left),
+          anchorContentY: vp.scrollTop + (midY - vpRect.top),
+        };
+      }
+      return;
+    }
+
+    if (tool === "move") return;
     const pt = toLogicalPoint(e.clientX, e.clientY);
 
     if (tool === "eraser") {
@@ -266,6 +310,43 @@ export default function DrawingNoteCanvas({
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (activePointersRef.current.has(e.pointerId)) {
+      activePointersRef.current.set(e.pointerId, {
+        clientX: e.clientX,
+        clientY: e.clientY,
+      });
+    }
+
+    // 2-finger pinch zoom & pan centered on pinch midpoint
+    if (activePointersRef.current.size >= 2 && pinchStateRef.current) {
+      const pts = Array.from(activePointersRef.current.values());
+      const dist = Math.hypot(
+        pts[0].clientX - pts[1].clientX,
+        pts[0].clientY - pts[1].clientY
+      );
+      const midX = (pts[0].clientX + pts[1].clientX) / 2;
+      const midY = (pts[0].clientY + pts[1].clientY) / 2;
+      const pinch = pinchStateRef.current;
+      const vp = viewportRef.current;
+      if (vp && pinch.startDist > 0) {
+        const nextZoom = Math.max(
+          0.6,
+          Math.min(3.0, +(pinch.startZoom * (dist / pinch.startDist)).toFixed(3))
+        );
+        const ratio = nextZoom / pinch.startZoom;
+        const vpRect = vp.getBoundingClientRect();
+        setZoom(nextZoom);
+        requestAnimationFrame(() => {
+          if (!viewportRef.current) return;
+          viewportRef.current.scrollLeft =
+            pinch.anchorContentX * ratio - (midX - vpRect.left);
+          viewportRef.current.scrollTop =
+            pinch.anchorContentY * ratio - (midY - vpRect.top);
+        });
+      }
+      return;
+    }
+
     if (!isDrawingRef.current) return;
     const pt = toLogicalPoint(e.clientX, e.clientY);
 
@@ -279,7 +360,12 @@ export default function DrawingNoteCanvas({
     redrawStrokes(activeStrokeRef.current);
   };
 
-  const handlePointerUp = () => {
+  const handlePointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    activePointersRef.current.delete(e.pointerId);
+    if (activePointersRef.current.size < 2) {
+      pinchStateRef.current = null;
+    }
+
     if (!isDrawingRef.current) return;
     isDrawingRef.current = false;
 
@@ -495,14 +581,39 @@ export default function DrawingNoteCanvas({
     >
       {/* Drawing Board Area (with Floating Collapsible Toolbar on the Paper) */}
       <div
+        ref={viewportRef}
+        onWheel={(e) => {
+          if (!e.ctrlKey && !e.metaKey) return;
+          e.preventDefault();
+          const vp = viewportRef.current;
+          if (!vp) return;
+          const vpRect = vp.getBoundingClientRect();
+          const anchorX = vp.scrollLeft + (e.clientX - vpRect.left);
+          const anchorY = vp.scrollTop + (e.clientY - vpRect.top);
+          const factor = e.deltaY < 0 ? 1.1 : 0.9;
+          const nextZoom = Math.max(
+            0.6,
+            Math.min(3.0, +(zoom * factor).toFixed(3))
+          );
+          const ratio = nextZoom / zoom;
+          setZoom(nextZoom);
+          requestAnimationFrame(() => {
+            if (!viewportRef.current) return;
+            viewportRef.current.scrollLeft =
+              anchorX * ratio - (e.clientX - vpRect.left);
+            viewportRef.current.scrollTop =
+              anchorY * ratio - (e.clientY - vpRect.top);
+          });
+        }}
         className={`flex-1 overflow-auto ${
           isFullscreen
             ? "rounded-2xl bg-stone-200"
             : "rounded-2xl border border-stone-200 bg-stone-200/60"
-        } p-2 sm:p-4 relative flex flex-col items-center`}
+        } p-2 sm:p-4 relative`}
       >
         {/* Floating Collapsible Toolbar */}
-        <div className="sticky top-1 z-30 mb-3 max-w-full">
+        <div className="sticky top-1 left-0 z-30 mb-3 flex justify-center pointer-events-none">
+          <div className="pointer-events-auto max-w-full">
           {toolbarCollapsed ? (
             <div className="inline-flex items-center gap-1.5 bg-white/95 backdrop-blur rounded-full border border-stone-200 px-2.5 py-1.5 shadow-lg">
               <span
@@ -824,6 +935,7 @@ export default function DrawingNoteCanvas({
         </div>
             </div>
           )}
+          </div>
         </div>
 
         {/* Paper Sheet */}
@@ -836,7 +948,7 @@ export default function DrawingNoteCanvas({
             width: `${zoom * 100}%`,
             maxWidth: `${Math.round(baseMaxWidth * zoom)}px`,
           }}
-          className="relative shrink-0 aspect-[3/4] rounded-xl shadow-lg border border-stone-300 overflow-hidden select-none"
+          className="relative mx-auto shrink-0 aspect-[3/4] rounded-xl shadow-lg border border-stone-300 overflow-hidden select-none"
         >
           {/* Layer 1: Pasted / Uploaded Images (underneath strokes!) */}
           <div className="absolute inset-0">
