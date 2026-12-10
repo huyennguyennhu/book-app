@@ -2,16 +2,22 @@
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
+  ChevronDown,
+  ChevronUp,
   Download,
   Eraser,
   Highlighter,
   ImagePlus,
   Loader2,
+  Maximize2,
+  Minimize2,
   Move,
   Pen,
   Redo2,
   Trash2,
   Undo2,
+  ZoomIn,
+  ZoomOut,
 } from "lucide-react";
 import type {
   CanvasData,
@@ -145,6 +151,18 @@ export default function DrawingNoteCanvas({
   const [redoStack, setRedoStack] = useState<CanvasStroke[]>([]);
   const [selectedImageId, setSelectedImageId] = useState<string | null>(null);
   const [uploadingImage, setUploadingImage] = useState(false);
+  const [zoom, setZoom] = useState(1);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [toolbarCollapsed, setToolbarCollapsed] = useState(false);
+
+  useEffect(() => {
+    if (!isFullscreen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setIsFullscreen(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [isFullscreen]);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const boardRef = useRef<HTMLDivElement | null>(null);
@@ -463,14 +481,103 @@ export default function DrawingNoteCanvas({
         : undefined,
   };
 
+  const baseMaxWidth = isFullscreen ? 980 : 820;
+
   return (
     <div
       tabIndex={0}
       onPaste={(e) => void handlePaste(e)}
-      className="flex-1 flex flex-col min-h-0 gap-3 outline-none"
+      className={
+        isFullscreen
+          ? "fixed inset-0 z-50 bg-stone-200 flex flex-col p-2 sm:p-4 outline-none"
+          : "flex-1 flex flex-col min-h-0 outline-none"
+      }
     >
-      {/* iPad-style Floating Tool Dock */}
-      <div className="bg-white rounded-2xl border border-stone-200 px-3 py-2 shadow-xs flex items-center justify-between flex-wrap gap-2">
+      {/* Drawing Board Area (with Floating Collapsible Toolbar on the Paper) */}
+      <div
+        className={`flex-1 overflow-auto ${
+          isFullscreen
+            ? "rounded-2xl bg-stone-200"
+            : "rounded-2xl border border-stone-200 bg-stone-200/60"
+        } p-2 sm:p-4 relative flex flex-col items-center`}
+      >
+        {/* Floating Collapsible Toolbar */}
+        <div className="sticky top-1 z-30 mb-3 max-w-full">
+          {toolbarCollapsed ? (
+            <div className="inline-flex items-center gap-1.5 bg-white/95 backdrop-blur rounded-full border border-stone-200 px-2.5 py-1.5 shadow-lg">
+              <span
+                className="w-3.5 h-3.5 rounded-full border border-stone-300 shrink-0"
+                style={{ backgroundColor: color }}
+                title="Màu bút hiện tại"
+              />
+              <span className="text-[11px] font-medium text-stone-700 px-1">
+                {tool === "pen"
+                  ? "Bút"
+                  : tool === "highlighter"
+                  ? "Dạ quang"
+                  : tool === "eraser"
+                  ? "Tẩy"
+                  : "Sửa ảnh"}
+              </span>
+
+              <div className="h-3.5 w-px bg-stone-200" />
+
+              <button
+                type="button"
+                onClick={() =>
+                  setZoom((z) => Math.max(0.6, +(z - 0.2).toFixed(2)))
+                }
+                className="p-1 rounded-full hover:bg-stone-100 text-stone-600 cursor-pointer"
+                title="Thu nhỏ"
+              >
+                <ZoomOut className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setZoom(1)}
+                className="text-[11px] font-medium text-stone-700 px-1 hover:text-amber-700 cursor-pointer"
+                title="Đặt lại 100%"
+              >
+                {Math.round(zoom * 100)}%
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  setZoom((z) => Math.min(2.4, +(z + 0.2).toFixed(2)))
+                }
+                className="p-1 rounded-full hover:bg-stone-100 text-stone-600 cursor-pointer"
+                title="Phóng to"
+              >
+                <ZoomIn className="w-3.5 h-3.5" />
+              </button>
+
+              <div className="h-3.5 w-px bg-stone-200" />
+
+              <button
+                type="button"
+                onClick={() => setIsFullscreen((v) => !v)}
+                className="p-1 rounded-full hover:bg-stone-100 text-stone-700 cursor-pointer"
+                title={isFullscreen ? "Thoát toàn màn hình" : "Toàn màn hình"}
+              >
+                {isFullscreen ? (
+                  <Minimize2 className="w-3.5 h-3.5" />
+                ) : (
+                  <Maximize2 className="w-3.5 h-3.5" />
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setToolbarCollapsed(false)}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-50 hover:bg-amber-100 text-amber-800 text-[11px] font-medium cursor-pointer"
+                title="Mở rộng thanh công cụ"
+              >
+                <ChevronDown className="w-3.5 h-3.5" />
+                <span>Mở rộng</span>
+              </button>
+            </div>
+          ) : (
+            <div className="bg-white/95 backdrop-blur rounded-2xl border border-stone-200 px-2.5 sm:px-3 py-2 shadow-lg flex items-center justify-between flex-wrap gap-2">
         {/* Tools */}
         <div className="flex items-center gap-1 bg-stone-100 p-1 rounded-xl">
           <button
@@ -649,17 +756,87 @@ export default function DrawingNoteCanvas({
           >
             <Download className="w-4 h-4" />
           </button>
-        </div>
-      </div>
 
-      {/* Drawing Board Area */}
-      <div className="flex-1 overflow-auto rounded-2xl border border-stone-200 bg-stone-200/60 p-2 sm:p-5 flex justify-center items-start">
+          <div className="h-4 w-px bg-stone-200" />
+
+          {/* Zoom Controls */}
+          <div className="flex items-center gap-0.5 bg-stone-100 rounded-lg px-1 py-0.5">
+            <button
+              type="button"
+              onClick={() =>
+                setZoom((z) => Math.max(0.6, +(z - 0.2).toFixed(2)))
+              }
+              className="p-1 rounded hover:bg-white text-stone-600 cursor-pointer"
+              title="Thu nhỏ trang giấy"
+            >
+              <ZoomOut className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setZoom(1)}
+              className="text-[11px] font-medium text-stone-700 w-10 text-center hover:text-amber-700 cursor-pointer"
+              title="Đặt lại 100%"
+            >
+              {Math.round(zoom * 100)}%
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                setZoom((z) => Math.min(2.4, +(z + 0.2).toFixed(2)))
+              }
+              className="p-1 rounded hover:bg-white text-stone-600 cursor-pointer"
+              title="Phóng to trang giấy"
+            >
+              <ZoomIn className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setIsFullscreen((v) => !v)}
+            className={`inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border text-xs font-medium cursor-pointer ${
+              isFullscreen
+                ? "bg-amber-700 border-amber-700 text-white"
+                : "bg-white border-stone-200 text-stone-700 hover:bg-stone-50"
+            }`}
+            title={
+              isFullscreen
+                ? "Thoát toàn màn hình (Esc)"
+                : "Phóng to trang giấy toàn màn hình"
+            }
+          >
+            {isFullscreen ? (
+              <Minimize2 className="w-3.5 h-3.5" />
+            ) : (
+              <Maximize2 className="w-3.5 h-3.5" />
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setToolbarCollapsed(true)}
+            className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border border-stone-200 bg-stone-50 hover:bg-stone-100 text-stone-600 text-xs font-medium cursor-pointer"
+            title="Thu gọn thanh công cụ"
+          >
+            <ChevronUp className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Thu gọn</span>
+          </button>
+        </div>
+            </div>
+          )}
+        </div>
+
+        {/* Paper Sheet */}
         <div
           ref={boardRef}
           onPointerMove={handleBoardPointerMove}
           onPointerUp={handleBoardPointerUp}
-          style={paperBackgroundStyle}
-          className="relative w-full max-w-[820px] aspect-[3/4] rounded-xl shadow-lg border border-stone-300 overflow-hidden select-none"
+          style={{
+            ...paperBackgroundStyle,
+            width: `${zoom * 100}%`,
+            maxWidth: `${Math.round(baseMaxWidth * zoom)}px`,
+          }}
+          className="relative shrink-0 aspect-[3/4] rounded-xl shadow-lg border border-stone-300 overflow-hidden select-none"
         >
           {/* Layer 1: Pasted / Uploaded Images (underneath strokes!) */}
           <div className="absolute inset-0">
