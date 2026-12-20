@@ -11,6 +11,8 @@ import {
   Highlighter,
   Loader2,
   MapPin,
+  Maximize2,
+  Minimize2,
   NotebookPen,
   PanelRightClose,
   PanelRightOpen,
@@ -127,7 +129,9 @@ export default function PdfReader({ bookId }: { bookId: string }) {
   const [bmTitle, setBmTitle] = useState("");
   const [bmNote, setBmNote] = useState("");
   const [bmColor, setBmColor] = useState<NoteColor>("amber");
+  const [isFullscreen, setIsFullscreen] = useState(false);
 
+  const rootRef = useRef<HTMLDivElement | null>(null);
   const pdfViewportRef = useRef<HTMLDivElement | null>(null);
   const pageContainerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -346,6 +350,49 @@ export default function PdfReader({ bookId }: { bookId: string }) {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [currentPage, goToPage]);
 
+  // Sync native Fullscreen API state + Escape key fallback
+  useEffect(() => {
+    const onFullscreenChange = () => {
+      if (!document.fullscreenElement) {
+        setIsFullscreen(false);
+      }
+    };
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && isFullscreen && !document.fullscreenElement) {
+        setIsFullscreen(false);
+      }
+    };
+    document.addEventListener("fullscreenchange", onFullscreenChange);
+    window.addEventListener("keydown", onEsc);
+    return () => {
+      document.removeEventListener("fullscreenchange", onFullscreenChange);
+      window.removeEventListener("keydown", onEsc);
+    };
+  }, [isFullscreen]);
+
+  const toggleFullscreen = useCallback(async () => {
+    if (!isFullscreen) {
+      setIsFullscreen(true);
+      setSidebarOpen(false);
+      try {
+        if (rootRef.current?.requestFullscreen) {
+          await rootRef.current.requestFullscreen();
+        }
+      } catch {
+        // Fallback: distraction-free CSS fullscreen even if browser blocks native API
+      }
+    } else {
+      setIsFullscreen(false);
+      try {
+        if (document.fullscreenElement) {
+          await document.exitFullscreen();
+        }
+      } catch {
+        // ignore
+      }
+    }
+  }, [isFullscreen]);
+
   // Handle text selection for Highlight + Note
   const handleMouseUp = () => {
     if (toolMode !== "select" || !pageContainerRef.current) return;
@@ -560,9 +607,13 @@ export default function PdfReader({ bookId }: { bookId: string }) {
     currentHighlights.find((h) => h.id === activeHighlightId) || null;
 
   return (
-    <div className="h-[100dvh] flex flex-col bg-stone-100 overflow-hidden">
-      {/* Top Toolbar */}
-      <header className="h-12 sm:h-14 bg-white border-b border-stone-200 px-2.5 sm:px-4 flex items-center justify-between gap-2 shrink-0 z-30">
+    <div
+      ref={rootRef}
+      className="h-[100dvh] flex flex-col bg-stone-100 overflow-hidden"
+    >
+      {/* Top Toolbar (hidden in fullscreen reading mode) */}
+      {!isFullscreen && (
+        <header className="h-12 sm:h-14 bg-white border-b border-stone-200 px-2.5 sm:px-4 flex items-center justify-between gap-2 shrink-0 z-30">
         {/* Left: Back & Title */}
         <div className="flex items-center gap-1.5 sm:gap-2.5 min-w-0 flex-1 md:flex-initial">
           <Link
@@ -727,6 +778,15 @@ export default function PdfReader({ bookId }: { bookId: string }) {
 
           <button
             type="button"
+            onClick={() => void toggleFullscreen()}
+            className="p-2 rounded-lg border border-stone-200 bg-white text-stone-600 hover:text-stone-900 hover:bg-stone-50 cursor-pointer"
+            title="Đọc toàn màn hình (ẩn thanh trình duyệt)"
+          >
+            <Maximize2 className="w-4 h-4" />
+          </button>
+
+          <button
+            type="button"
             onClick={() => setSidebarOpen((v) => !v)}
             className="p-2 rounded-lg border border-stone-200 bg-white text-stone-600 hover:text-stone-900 hover:bg-stone-50 cursor-pointer"
             title={sidebarOpen ? "Ẩn bảng ghi chú" : "Hiện bảng ghi chú"}
@@ -739,6 +799,7 @@ export default function PdfReader({ bookId }: { bookId: string }) {
           </button>
         </div>
       </header>
+      )}
 
       {/* Main Split Area */}
       <div className="flex-1 flex min-h-0 min-w-0 overflow-hidden relative">
@@ -1190,7 +1251,8 @@ export default function PdfReader({ bookId }: { bookId: string }) {
         )}
       </div>
 
-      {/* Mobile Bottom Controls Bar */}
+      {/* Mobile Bottom Controls Bar (hidden in fullscreen mode) */}
+      {!isFullscreen && (
       <div className="md:hidden h-13 bg-white border-t border-stone-200 px-2.5 flex items-center justify-between gap-2 shrink-0 z-20">
         <div className="flex items-center gap-1">
           <button
@@ -1286,6 +1348,65 @@ export default function PdfReader({ bookId }: { bookId: string }) {
           </button>
         </div>
       </div>
+      )}
+
+      {/* Floating Pill Controls in Fullscreen Mode */}
+      {isFullscreen && (
+        <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-40 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-stone-900/85 backdrop-blur text-white shadow-2xl border border-white/15">
+          <button
+            type="button"
+            disabled={currentPage <= 1}
+            onClick={() => goToPage(currentPage - 1)}
+            className="p-1.5 rounded-full hover:bg-white/15 disabled:opacity-40 cursor-pointer"
+            title="Trang trước (←)"
+          >
+            <ChevronLeft className="w-4 h-4" />
+          </button>
+          <span className="text-xs font-medium px-1.5 tabular-nums">
+            {currentPage} / {totalPages}
+          </span>
+          <button
+            type="button"
+            disabled={currentPage >= totalPages}
+            onClick={() => goToPage(currentPage + 1)}
+            className="p-1.5 rounded-full hover:bg-white/15 disabled:opacity-40 cursor-pointer"
+            title="Trang tiếp theo (→)"
+          >
+            <ChevronRight className="w-4 h-4" />
+          </button>
+
+          <div className="h-4 w-px bg-white/20 mx-0.5" />
+
+          <button
+            type="button"
+            onClick={() => setScale((s) => Math.max(0.4, +(s - 0.15).toFixed(2)))}
+            className="p-1.5 rounded-full hover:bg-white/15 cursor-pointer"
+            title="Thu nhỏ"
+          >
+            <ZoomOut className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setScale((s) => Math.min(2.2, +(s + 0.15).toFixed(2)))}
+            className="p-1.5 rounded-full hover:bg-white/15 cursor-pointer"
+            title="Phóng to"
+          >
+            <ZoomIn className="w-3.5 h-3.5" />
+          </button>
+
+          <div className="h-4 w-px bg-white/20 mx-0.5" />
+
+          <button
+            type="button"
+            onClick={() => void toggleFullscreen()}
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-white/15 hover:bg-white/25 text-xs font-medium cursor-pointer"
+            title="Thoát toàn màn hình (Esc)"
+          >
+            <Minimize2 className="w-3.5 h-3.5" />
+            <span>Thoát</span>
+          </button>
+        </div>
+      )}
 
       {/* Bookmark Modal */}
       {bookmarkModalOpen && (
