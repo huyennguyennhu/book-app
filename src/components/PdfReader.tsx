@@ -138,6 +138,44 @@ export default function PdfReader({ bookId }: { bookId: string }) {
   const pdfViewportRef = useRef<HTMLDivElement | null>(null);
   const pipWindowRef = useRef<Window | null>(null);
   const pipVideoRef = useRef<HTMLVideoElement | null>(null);
+  const scrollAnimRef = useRef<number | null>(null);
+
+  const smoothScrollToTop = useCallback((el: HTMLElement | null) => {
+    if (!el || el.scrollTop <= 0) return;
+    if (scrollAnimRef.current !== null) {
+      cancelAnimationFrame(scrollAnimRef.current);
+      scrollAnimRef.current = null;
+    }
+    if (
+      typeof window !== "undefined" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    ) {
+      el.scrollTop = 0;
+      return;
+    }
+
+    // Clamp start distance so even deeply scrolled pages glide gently without eye strain
+    const startTop = Math.min(el.scrollTop, 260);
+    el.scrollTop = startTop;
+    const duration = 200;
+    const startTime = performance.now();
+
+    const step = (now: number) => {
+      const elapsed = now - startTime;
+      const t = Math.min(1, elapsed / duration);
+      // easeOutCubic
+      const eased = 1 - Math.pow(1 - t, 3);
+      el.scrollTop = startTop * (1 - eased);
+      if (t < 1) {
+        scrollAnimRef.current = requestAnimationFrame(step);
+      } else {
+        el.scrollTop = 0;
+        scrollAnimRef.current = null;
+      }
+    };
+
+    scrollAnimRef.current = requestAnimationFrame(step);
+  }, []);
   const pageContainerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const textLayerRef = useRef<HTMLDivElement | null>(null);
@@ -332,12 +370,10 @@ export default function PdfReader({ bookId }: { bookId: string }) {
       setPendingSelection(null);
       setActiveHighlightId(null);
       setActivePinId(null);
-      if (pdfViewportRef.current) {
-        pdfViewportRef.current.scrollTop = 0;
-      }
+      smoothScrollToTop(pdfViewportRef.current);
       void updateBookProgress(bookId, clamped, totalPages);
     },
-    [bookId, totalPages]
+    [bookId, totalPages, smoothScrollToTop]
   );
 
   // Keyboard navigation (ArrowLeft / ArrowRight)
@@ -456,14 +492,14 @@ export default function PdfReader({ bookId }: { bookId: string }) {
       ctx.drawImage(offscreen, 0, 0);
 
       const scrollWrap = doc.getElementById("pip-scroll");
-      if (scrollWrap) scrollWrap.scrollTop = 0;
+      if (scrollWrap) smoothScrollToTop(scrollWrap);
     }
 
     void renderPipPage();
     return () => {
       cancelled = true;
     };
-  }, [isPipOpen, pdfDoc, currentPage, totalPages, pipScale]);
+  }, [isPipOpen, pdfDoc, currentPage, totalPages, pipScale, smoothScrollToTop]);
 
   const togglePictureInPicture = useCallback(async () => {
     if (isPipOpen) {
@@ -1082,9 +1118,9 @@ export default function PdfReader({ bookId }: { bookId: string }) {
             onMouseUp={handleMouseUp}
             onTouchEnd={() => setTimeout(handleMouseUp, 80)}
             onClick={(e) => void handlePageClick(e)}
-            className={`relative bg-white shadow-xl border border-stone-200 select-none ${
-              toolMode === "pin" ? "cursor-crosshair" : ""
-            }`}
+            className={`relative bg-white shadow-xl border border-stone-200 select-none transition-opacity duration-200 ease-out ${
+              rendering ? "opacity-80" : "opacity-100"
+            } ${toolMode === "pin" ? "cursor-crosshair" : ""}`}
           >
             {/* Bookmark ribbon indicator on top-right of page */}
             {currentBookmark && (
