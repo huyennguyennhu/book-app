@@ -17,6 +17,7 @@ import {
   PanelRightClose,
   PanelRightOpen,
   PictureInPicture2,
+  SlidersHorizontal,
   Trash2,
   X,
   ZoomIn,
@@ -131,6 +132,7 @@ export default function PdfReader({ bookId }: { bookId: string }) {
   const [bmNote, setBmNote] = useState("");
   const [bmColor, setBmColor] = useState<NoteColor>("amber");
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [fullscreenMenuOpen, setFullscreenMenuOpen] = useState(false);
   const [isPipOpen, setIsPipOpen] = useState(false);
   const [pipScale, setPipScale] = useState(0.85);
 
@@ -414,6 +416,7 @@ export default function PdfReader({ bookId }: { bookId: string }) {
   const toggleFullscreen = useCallback(async () => {
     if (!isFullscreen) {
       setIsFullscreen(true);
+      setFullscreenMenuOpen(false);
       setSidebarOpen(false);
       try {
         if (rootRef.current?.requestFullscreen) {
@@ -424,6 +427,7 @@ export default function PdfReader({ bookId }: { bookId: string }) {
       }
     } else {
       setIsFullscreen(false);
+      setFullscreenMenuOpen(false);
       try {
         if (document.fullscreenElement) {
           await document.exitFullscreen();
@@ -1649,61 +1653,196 @@ export default function PdfReader({ bookId }: { bookId: string }) {
       </div>
       )}
 
-      {/* Floating Pill Controls in Fullscreen Mode */}
+      {/* Top-right Collapsible Tool Menu in Fullscreen Mode */}
       {isFullscreen && (
-        <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-40 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-stone-900/85 backdrop-blur text-white shadow-2xl border border-white/15">
+        <div className="fixed top-3 right-3 z-40 flex flex-col items-end gap-2">
           <button
             type="button"
-            disabled={currentPage <= 1}
-            onClick={() => goToPage(currentPage - 1)}
-            className="p-1.5 rounded-full hover:bg-white/15 disabled:opacity-40 cursor-pointer"
-            title="Trang trước (←)"
+            onClick={() => setFullscreenMenuOpen((v) => !v)}
+            className={`w-10 h-10 rounded-full border shadow-lg backdrop-blur flex items-center justify-center transition cursor-pointer ${
+              fullscreenMenuOpen
+                ? "bg-amber-700 border-amber-700 text-white"
+                : "bg-white/90 border-stone-200 text-stone-700 hover:bg-white"
+            }`}
+            title={fullscreenMenuOpen ? "Đóng công cụ" : "Mở thanh công cụ"}
           >
-            <ChevronLeft className="w-4 h-4" />
-          </button>
-          <span className="text-xs font-medium px-1.5 tabular-nums">
-            {currentPage} / {totalPages}
-          </span>
-          <button
-            type="button"
-            disabled={currentPage >= totalPages}
-            onClick={() => goToPage(currentPage + 1)}
-            className="p-1.5 rounded-full hover:bg-white/15 disabled:opacity-40 cursor-pointer"
-            title="Trang tiếp theo (→)"
-          >
-            <ChevronRight className="w-4 h-4" />
+            {fullscreenMenuOpen ? (
+              <X className="w-4 h-4" />
+            ) : (
+              <SlidersHorizontal className="w-4 h-4" />
+            )}
           </button>
 
-          <div className="h-4 w-px bg-white/20 mx-0.5" />
+          {fullscreenMenuOpen && (
+            <div className="w-64 rounded-2xl bg-white/95 backdrop-blur border border-stone-200 shadow-2xl p-3 space-y-2.5 text-xs">
+              {/* Page Navigation */}
+              <div className="flex items-center justify-between gap-1">
+                <button
+                  type="button"
+                  disabled={currentPage <= 1}
+                  onClick={() => goToPage(currentPage - 1)}
+                  className="p-1.5 rounded-lg border border-stone-200 hover:bg-stone-50 disabled:opacity-40 cursor-pointer"
+                  title="Trang trước (←)"
+                >
+                  <ChevronLeft className="w-4 h-4" />
+                </button>
+                <span className="font-semibold text-stone-800 tabular-nums">
+                  Trang {currentPage} / {totalPages}
+                </span>
+                <button
+                  type="button"
+                  disabled={currentPage >= totalPages}
+                  onClick={() => goToPage(currentPage + 1)}
+                  className="p-1.5 rounded-lg border border-stone-200 hover:bg-stone-50 disabled:opacity-40 cursor-pointer"
+                  title="Trang tiếp theo (→)"
+                >
+                  <ChevronRight className="w-4 h-4" />
+                </button>
+              </div>
 
-          <button
-            type="button"
-            onClick={() => setScale((s) => Math.max(0.4, +(s - 0.15).toFixed(2)))}
-            className="p-1.5 rounded-full hover:bg-white/15 cursor-pointer"
-            title="Thu nhỏ"
-          >
-            <ZoomOut className="w-3.5 h-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={() => setScale((s) => Math.min(2.2, +(s + 0.15).toFixed(2)))}
-            className="p-1.5 rounded-full hover:bg-white/15 cursor-pointer"
-            title="Phóng to"
-          >
-            <ZoomIn className="w-3.5 h-3.5" />
-          </button>
+              {/* Zoom Controls */}
+              <div className="flex items-center justify-between gap-1 pt-2 border-t border-stone-100">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setScale((s) => Math.max(0.4, +(s - 0.15).toFixed(2)))
+                  }
+                  className="p-1.5 rounded-lg border border-stone-200 hover:bg-stone-50 text-stone-700 cursor-pointer"
+                  title="Thu nhỏ"
+                >
+                  <ZoomOut className="w-3.5 h-3.5" />
+                </button>
+                <span className="font-medium text-stone-700 tabular-nums">
+                  Zoom {Math.round(scale * 100)}%
+                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setScale((s) => Math.min(2.2, +(s + 0.15).toFixed(2)))
+                  }
+                  className="p-1.5 rounded-lg border border-stone-200 hover:bg-stone-50 text-stone-700 cursor-pointer"
+                  title="Phóng to"
+                >
+                  <ZoomIn className="w-3.5 h-3.5" />
+                </button>
+              </div>
 
-          <div className="h-4 w-px bg-white/20 mx-0.5" />
+              {/* Mode: Highlight / Pin */}
+              <div className="grid grid-cols-2 gap-1 bg-stone-100 p-1 rounded-xl">
+                <button
+                  type="button"
+                  onClick={() => setToolMode("select")}
+                  className={`inline-flex items-center justify-center gap-1 py-1.5 rounded-lg font-medium cursor-pointer ${
+                    toolMode === "select"
+                      ? "bg-white text-amber-800 shadow-2xs"
+                      : "text-stone-600"
+                  }`}
+                >
+                  <Highlighter className="w-3.5 h-3.5" />
+                  Highlight
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setToolMode("pin");
+                    setPendingSelection(null);
+                  }}
+                  className={`inline-flex items-center justify-center gap-1 py-1.5 rounded-lg font-medium cursor-pointer ${
+                    toolMode === "pin"
+                      ? "bg-amber-700 text-white shadow-2xs"
+                      : "text-stone-600"
+                  }`}
+                >
+                  <MapPin className="w-3.5 h-3.5" />
+                  Ghim Note
+                </button>
+              </div>
 
-          <button
-            type="button"
-            onClick={() => void toggleFullscreen()}
-            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-white/15 hover:bg-white/25 text-xs font-medium cursor-pointer"
-            title="Thoát toàn màn hình (Esc)"
-          >
-            <Minimize2 className="w-3.5 h-3.5" />
-            <span>Thoát</span>
-          </button>
+              {/* Quick Actions */}
+              <div className="grid grid-cols-2 gap-1.5 pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFullscreenMenuOpen(false);
+                    openBookmarkModal();
+                  }}
+                  className={`inline-flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-lg border font-medium cursor-pointer ${
+                    currentBookmark
+                      ? "bg-amber-50 border-amber-300 text-amber-800"
+                      : "border-stone-200 text-stone-700 hover:bg-stone-50"
+                  }`}
+                >
+                  <BookmarkIcon
+                    className={`w-3.5 h-3.5 ${
+                      currentBookmark ? "fill-amber-500 text-amber-600" : ""
+                    }`}
+                  />
+                  <span>{currentBookmark ? "Đã dấu" : "Đánh dấu"}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveTab("notebook");
+                    setSidebarOpen(true);
+                    setFullscreenMenuOpen(false);
+                  }}
+                  className="inline-flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-lg border border-stone-200 text-stone-700 hover:bg-stone-50 font-medium cursor-pointer"
+                >
+                  <NotebookPen className="w-3.5 h-3.5" />
+                  <span>Vở ghi</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSidebarOpen((v) => !v);
+                    setFullscreenMenuOpen(false);
+                  }}
+                  className="inline-flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-lg border border-stone-200 text-stone-700 hover:bg-stone-50 font-medium cursor-pointer"
+                >
+                  {sidebarOpen ? (
+                    <PanelRightClose className="w-3.5 h-3.5" />
+                  ) : (
+                    <PanelRightOpen className="w-3.5 h-3.5" />
+                  )}
+                  <span>{sidebarOpen ? "Ẩn ghi chú" : "Ghi chú"}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFullscreenMenuOpen(false);
+                    void togglePictureInPicture();
+                  }}
+                  className="inline-flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-lg border border-stone-200 text-stone-700 hover:bg-stone-50 font-medium cursor-pointer"
+                >
+                  <PictureInPicture2 className="w-3.5 h-3.5" />
+                  <span>Hình/Hình</span>
+                </button>
+              </div>
+
+              {/* Export + Exit Fullscreen */}
+              <div className="flex items-center gap-1.5 pt-2 border-t border-stone-100">
+                <button
+                  type="button"
+                  onClick={handleExportAnnotations}
+                  className="p-2 rounded-xl border border-stone-200 text-stone-600 hover:bg-stone-50 cursor-pointer"
+                  title="Xuất ghi chú (.json)"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void toggleFullscreen()}
+                  className="flex-1 inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl bg-stone-900 hover:bg-stone-800 text-white font-medium cursor-pointer"
+                >
+                  <Minimize2 className="w-3.5 h-3.5" />
+                  <span>Thoát toàn màn hình</span>
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       )}
 
