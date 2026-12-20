@@ -128,6 +128,7 @@ export default function PdfReader({ bookId }: { bookId: string }) {
   const [bmNote, setBmNote] = useState("");
   const [bmColor, setBmColor] = useState<NoteColor>("amber");
 
+  const pdfViewportRef = useRef<HTMLDivElement | null>(null);
   const pageContainerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const textLayerRef = useRef<HTMLDivElement | null>(null);
@@ -322,6 +323,9 @@ export default function PdfReader({ bookId }: { bookId: string }) {
       setPendingSelection(null);
       setActiveHighlightId(null);
       setActivePinId(null);
+      if (pdfViewportRef.current) {
+        pdfViewportRef.current.scrollTop = 0;
+      }
       void updateBookProgress(bookId, clamped, totalPages);
     },
     [bookId, totalPages]
@@ -739,7 +743,10 @@ export default function PdfReader({ bookId }: { bookId: string }) {
       {/* Main Split Area */}
       <div className="flex-1 flex min-h-0 min-w-0 overflow-hidden relative">
         {/* PDF Viewport */}
-        <div className="flex-1 min-w-0 overflow-auto p-2.5 sm:p-6 md:p-8 flex justify-center items-start relative">
+        <div
+          ref={pdfViewportRef}
+          className="flex-1 min-w-0 overflow-auto p-2.5 sm:p-6 md:p-8 flex justify-center items-start relative"
+        >
           {toolMode === "pin" && (
             <div className="fixed bottom-16 md:bottom-5 left-1/2 -translate-x-1/2 z-30 px-3 py-1.5 rounded-full bg-stone-900/90 text-white text-[11px] sm:text-xs shadow-lg pointer-events-none whitespace-nowrap">
               Chạm vào vị trí bất kỳ trên trang để ghim Note
