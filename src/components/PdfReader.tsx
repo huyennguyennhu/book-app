@@ -16,6 +16,7 @@ import {
   NotebookPen,
   PanelRightClose,
   PanelRightOpen,
+  PictureInPicture2,
   Trash2,
   X,
   ZoomIn,
@@ -130,9 +131,13 @@ export default function PdfReader({ bookId }: { bookId: string }) {
   const [bmNote, setBmNote] = useState("");
   const [bmColor, setBmColor] = useState<NoteColor>("amber");
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [isPipOpen, setIsPipOpen] = useState(false);
+  const [pipScale, setPipScale] = useState(0.85);
 
   const rootRef = useRef<HTMLDivElement | null>(null);
   const pdfViewportRef = useRef<HTMLDivElement | null>(null);
+  const pipWindowRef = useRef<Window | null>(null);
+  const pipVideoRef = useRef<HTMLVideoElement | null>(null);
   const pageContainerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const textLayerRef = useRef<HTMLDivElement | null>(null);
@@ -392,6 +397,240 @@ export default function PdfReader({ bookId }: { bookId: string }) {
       }
     }
   }, [isFullscreen]);
+
+  // Keep refs fresh for Picture-in-Picture window callbacks
+  const currentPageRef = useRef(currentPage);
+  const goToPageRef = useRef(goToPage);
+  useEffect(() => {
+    currentPageRef.current = currentPage;
+    goToPageRef.current = goToPage;
+  }, [currentPage, goToPage]);
+
+  // Render current PDF page inside Document Picture-in-Picture window
+  useEffect(() => {
+    const pipWin = pipWindowRef.current;
+    if (!isPipOpen || !pipWin || pipWin.closed || !pdfDoc) return;
+    let cancelled = false;
+
+    async function renderPipPage() {
+      if (!pipWin || pipWin.closed || !pdfDoc) return;
+      const doc = pipWin.document;
+      const label = doc.getElementById("pip-page-label");
+      if (label) label.textContent = `${currentPage} / ${totalPages}`;
+      const prevBtn = doc.getElementById("pip-prev") as HTMLButtonElement | null;
+      const nextBtn = doc.getElementById("pip-next") as HTMLButtonElement | null;
+      if (prevBtn) prevBtn.disabled = currentPage <= 1;
+      if (nextBtn) nextBtn.disabled = currentPage >= totalPages;
+
+      const canvas = doc.getElementById("pip-canvas") as HTMLCanvasElement | null;
+      if (!canvas) return;
+      const page = await pdfDoc.getPage(currentPage);
+      if (cancelled) return;
+
+      const viewport = page.getViewport({ scale: pipScale });
+      const dpr = pipWin.devicePixelRatio || 1;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return;
+
+      canvas.width = Math.floor(viewport.width * dpr);
+      canvas.height = Math.floor(viewport.height * dpr);
+      canvas.style.width = `${viewport.width}px`;
+      canvas.style.height = `${viewport.height}px`;
+
+      await page.render({
+        canvasContext: ctx,
+        canvas,
+        viewport,
+        transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : undefined,
+      }).promise;
+
+      const scrollWrap = doc.getElementById("pip-scroll");
+      if (scrollWrap) scrollWrap.scrollTop = 0;
+    }
+
+    void renderPipPage();
+    return () => {
+      cancelled = true;
+    };
+  }, [isPipOpen, pdfDoc, currentPage, totalPages, pipScale]);
+
+  const togglePictureInPicture = useCallback(async () => {
+    if (isPipOpen) {
+      if (pipWindowRef.current && !pipWindowRef.current.closed) {
+        pipWindowRef.current.close();
+      }
+      pipWindowRef.current = null;
+      if (document.pictureInPictureElement) {
+        try {
+          await document.exitPictureInPicture();
+        } catch {
+          // ignore
+        }
+      }
+      setIsPipOpen(false);
+      return;
+    }
+
+    // 1. Prefer Document Picture-in-Picture API (interactive always-on-top window)
+    const docPip = (
+      window as unknown as {
+        documentPictureInPicture?: {
+          requestWindow: (opts: {
+            width: number;
+            height: number;
+          }) => Promise<Window>;
+        };
+      }
+    ).documentPictureInPicture;
+
+    if (docPip) {
+      try {
+        const pipWin = await docPip.requestWindow({
+          width: 460,
+          height: 660,
+        });
+        pipWindowRef.current = pipWin;
+        const d = pipWin.document;
+        d.title = book?.title ? `${book.title} — PiP` : "Đọc sách PiP";
+        d.body.style.cssText =
+          "margin:0;height:100vh;display:flex;flex-direction:column;background:#f5f5f4;font-family:system-ui,-apple-system,sans-serif;overflow:hidden;";
+
+        const bar = d.createElement("div");
+        bar.style.cssText =
+          "height:44px;background:#fff;border-bottom:1px solid #e7e5e4;padding:0 10px;display:flex;align-items:center;justify-content:space-between;gap:6px;flex-shrink:0;";
+
+        const navGroup = d.createElement("div");
+        navGroup.style.cssText = "display:flex;align-items:center;gap:4px;";
+
+        const btnCss =
+          "border:1px solid #e7e5e4;background:#fff;border-radius:8px;padding:4px 9px;font-size:13px;cursor:pointer;color:#1c1917;";
+
+        const prevBtn = d.createElement("button");
+        prevBtn.id = "pip-prev";
+        prevBtn.textContent = "‹";
+        prevBtn.title = "Trang trước";
+        prevBtn.style.cssText = btnCss;
+        prevBtn.onclick = () =>
+          goToPageRef.current(currentPageRef.current - 1);
+
+        const label = d.createElement("span");
+        label.id = "pip-page-label";
+        label.textContent = `${currentPageRef.current} / ${totalPages}`;
+        label.style.cssText =
+          "font-size:12px;font-weight:600;color:#292524;padding:0 4px;";
+
+        const nextBtn = d.createElement("button");
+        nextBtn.id = "pip-next";
+        nextBtn.textContent = "›";
+        nextBtn.title = "Trang tiếp theo";
+        nextBtn.style.cssText = btnCss;
+        nextBtn.onclick = () =>
+          goToPageRef.current(currentPageRef.current + 1);
+
+        navGroup.append(prevBtn, label, nextBtn);
+
+        const rightGroup = d.createElement("div");
+        rightGroup.style.cssText = "display:flex;align-items:center;gap:4px;";
+
+        const zoomOutBtn = d.createElement("button");
+        zoomOutBtn.textContent = "−";
+        zoomOutBtn.title = "Thu nhỏ";
+        zoomOutBtn.style.cssText = btnCss;
+        zoomOutBtn.onclick = () =>
+          setPipScale((s) => Math.max(0.45, +(s - 0.15).toFixed(2)));
+
+        const zoomInBtn = d.createElement("button");
+        zoomInBtn.textContent = "+";
+        zoomInBtn.title = "Phóng to";
+        zoomInBtn.style.cssText = btnCss;
+        zoomInBtn.onclick = () =>
+          setPipScale((s) => Math.min(1.8, +(s + 0.15).toFixed(2)));
+
+        const closeBtn = d.createElement("button");
+        closeBtn.textContent = "✕";
+        closeBtn.title = "Đóng cửa sổ nổi";
+        closeBtn.style.cssText = btnCss;
+        closeBtn.onclick = () => pipWin.close();
+
+        rightGroup.append(zoomOutBtn, zoomInBtn, closeBtn);
+        bar.append(navGroup, rightGroup);
+
+        const scrollWrap = d.createElement("div");
+        scrollWrap.id = "pip-scroll";
+        scrollWrap.style.cssText =
+          "flex:1;overflow:auto;padding:12px;display:flex;justify-content:center;align-items:flex-start;";
+
+        const canvas = d.createElement("canvas");
+        canvas.id = "pip-canvas";
+        canvas.style.cssText =
+          "background:#fff;box-shadow:0 4px 16px rgba(0,0,0,0.12);border-radius:6px;";
+        scrollWrap.appendChild(canvas);
+
+        d.body.append(bar, scrollWrap);
+
+        pipWin.addEventListener("pagehide", () => {
+          pipWindowRef.current = null;
+          setIsPipOpen(false);
+        });
+        setIsPipOpen(true);
+        return;
+      } catch (err) {
+        console.warn("Document PiP failed, trying video PiP fallback:", err);
+      }
+    }
+
+    // 2. Fallback: Canvas captureStream -> Video Picture-in-Picture
+    const srcCanvas = canvasRef.current as
+      | (HTMLCanvasElement & { captureStream?: (fps?: number) => MediaStream })
+      | null;
+    if (srcCanvas?.captureStream && "requestPictureInPicture" in HTMLVideoElement.prototype) {
+      try {
+        let video = pipVideoRef.current;
+        if (!video) {
+          video = document.createElement("video");
+          video.muted = true;
+          video.playsInline = true;
+          video.style.cssText = "position:fixed;width:1px;height:1px;opacity:0;pointer-events:none;";
+          document.body.appendChild(video);
+          pipVideoRef.current = video;
+        }
+        video.srcObject = srcCanvas.captureStream(4);
+        await video.play();
+        await video.requestPictureInPicture();
+        video.onleavepictureinpicture = () => {
+          setIsPipOpen(false);
+        };
+        if ("mediaSession" in navigator) {
+          navigator.mediaSession.setActionHandler("previoustrack", () =>
+            goToPageRef.current(currentPageRef.current - 1)
+          );
+          navigator.mediaSession.setActionHandler("nexttrack", () =>
+            goToPageRef.current(currentPageRef.current + 1)
+          );
+        }
+        setIsPipOpen(true);
+        return;
+      } catch (err) {
+        console.warn("Video PiP fallback failed:", err);
+      }
+    }
+
+    window.alert(
+      "Trình duyệt này chưa hỗ trợ Hình trong hình (PiP). Bạn hãy dùng Chrome hoặc Edge phiên bản mới để ghim cửa sổ đọc sách nổi lên trên các tab/ứng dụng khác nhé!"
+    );
+  }, [isPipOpen, book?.title, totalPages]);
+
+  useEffect(() => {
+    return () => {
+      if (pipWindowRef.current && !pipWindowRef.current.closed) {
+        pipWindowRef.current.close();
+      }
+      if (pipVideoRef.current) {
+        pipVideoRef.current.remove();
+        pipVideoRef.current = null;
+      }
+    };
+  }, []);
 
   // Handle text selection for Highlight + Note
   const handleMouseUp = () => {
@@ -774,6 +1013,19 @@ export default function PdfReader({ bookId }: { bookId: string }) {
             title="Xuất toàn bộ ghi chú (.json)"
           >
             <Download className="w-4 h-4" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void togglePictureInPicture()}
+            className={`p-2 rounded-lg border transition cursor-pointer ${
+              isPipOpen
+                ? "bg-amber-50 border-amber-300 text-amber-800"
+                : "border-stone-200 bg-white text-stone-600 hover:text-stone-900 hover:bg-stone-50"
+            }`}
+            title="Hình trong hình (ghim cửa sổ đọc sách nổi lên trên trang khác)"
+          >
+            <PictureInPicture2 className="w-4 h-4" />
           </button>
 
           <button
