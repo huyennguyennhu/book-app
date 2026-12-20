@@ -429,20 +429,31 @@ export default function PdfReader({ bookId }: { bookId: string }) {
 
       const viewport = page.getViewport({ scale: pipScale });
       const dpr = pipWin.devicePixelRatio || 1;
-      const ctx = canvas.getContext("2d");
-      if (!ctx) return;
+      const pixelW = Math.floor(viewport.width * dpr);
+      const pixelH = Math.floor(viewport.height * dpr);
 
-      canvas.width = Math.floor(viewport.width * dpr);
-      canvas.height = Math.floor(viewport.height * dpr);
-      canvas.style.width = `${viewport.width}px`;
-      canvas.style.height = `${viewport.height}px`;
+      // Render on an offscreen canvas in the main document so PDF.js @font-face fonts resolve properly
+      const offscreen = window.document.createElement("canvas");
+      offscreen.width = pixelW;
+      offscreen.height = pixelH;
+      const offCtx = offscreen.getContext("2d");
+      if (!offCtx) return;
 
       await page.render({
-        canvasContext: ctx,
-        canvas,
+        canvasContext: offCtx,
+        canvas: offscreen,
         viewport,
         transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : undefined,
       }).promise;
+      if (cancelled) return;
+
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return;
+      canvas.width = pixelW;
+      canvas.height = pixelH;
+      canvas.style.width = `${viewport.width}px`;
+      canvas.style.height = `${viewport.height}px`;
+      ctx.drawImage(offscreen, 0, 0);
 
       const scrollWrap = doc.getElementById("pip-scroll");
       if (scrollWrap) scrollWrap.scrollTop = 0;
