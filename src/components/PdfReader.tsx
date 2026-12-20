@@ -18,7 +18,9 @@ import {
   PanelRightOpen,
   PictureInPicture2,
   SlidersHorizontal,
+  Sparkles,
   Trash2,
+  Trophy,
   X,
   ZoomIn,
   ZoomOut,
@@ -135,12 +137,15 @@ export default function PdfReader({ bookId }: { bookId: string }) {
   const [fullscreenMenuOpen, setFullscreenMenuOpen] = useState(false);
   const [isPipOpen, setIsPipOpen] = useState(false);
   const [pipScale, setPipScale] = useState(0.85);
+  const [showCompletionModal, setShowCompletionModal] = useState(false);
 
   const rootRef = useRef<HTMLDivElement | null>(null);
   const pdfViewportRef = useRef<HTMLDivElement | null>(null);
   const pipWindowRef = useRef<Window | null>(null);
   const pipVideoRef = useRef<HTMLVideoElement | null>(null);
   const scrollAnimRef = useRef<number | null>(null);
+  const celebratedRef = useRef(false);
+  const confettiCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
   const smoothScrollToTop = useCallback((el: HTMLElement | null) => {
     if (!el || el.scrollTop <= 0) return;
@@ -367,6 +372,12 @@ export default function PdfReader({ bookId }: { bookId: string }) {
     (target: number) => {
       if (totalPages <= 0) return;
       const clamped = Math.min(Math.max(1, target), totalPages);
+      const reachedEnd =
+        totalPages > 1 &&
+        clamped === totalPages &&
+        currentPage < totalPages &&
+        !celebratedRef.current;
+
       setCurrentPage(clamped);
       setPageInput(String(clamped));
       setPendingSelection(null);
@@ -374,9 +385,70 @@ export default function PdfReader({ bookId }: { bookId: string }) {
       setActivePinId(null);
       smoothScrollToTop(pdfViewportRef.current);
       void updateBookProgress(bookId, clamped, totalPages);
+
+      if (reachedEnd) {
+        celebratedRef.current = true;
+        setShowCompletionModal(true);
+      }
     },
-    [bookId, totalPages, smoothScrollToTop]
+    [bookId, totalPages, currentPage, smoothScrollToTop]
   );
+
+  // Confetti particle burst when finishing a book
+  useEffect(() => {
+    if (!showCompletionModal) return;
+    const canvas = confettiCanvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+
+    canvas.width = window.innerWidth;
+    canvas.height = window.innerHeight;
+
+    const colors = ["#f59e0b", "#10b981", "#fbbf24", "#38bdf8", "#f43f5e"];
+    const particles = Array.from({ length: 90 }, () => ({
+      x: canvas.width * (0.25 + Math.random() * 0.5),
+      y: canvas.height * 0.38,
+      vx: (Math.random() - 0.5) * 12,
+      vy: -(4 + Math.random() * 10),
+      size: 5 + Math.random() * 6,
+      color: colors[Math.floor(Math.random() * colors.length)],
+      rot: Math.random() * Math.PI * 2,
+      vRot: (Math.random() - 0.5) * 0.25,
+      alpha: 1,
+    }));
+
+    let rafId = 0;
+    const start = performance.now();
+    const tick = (now: number) => {
+      const elapsed = now - start;
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      for (const p of particles) {
+        p.x += p.vx;
+        p.y += p.vy;
+        p.vy += 0.28; // gentle gravity
+        p.rot += p.vRot;
+        if (elapsed > 1600) {
+          p.alpha = Math.max(0, 1 - (elapsed - 1600) / 900);
+        }
+        ctx.save();
+        ctx.globalAlpha = p.alpha;
+        ctx.translate(p.x, p.y);
+        ctx.rotate(p.rot);
+        ctx.fillStyle = p.color;
+        ctx.fillRect(-p.size / 2, -p.size / 2, p.size, p.size * 0.6);
+        ctx.restore();
+      }
+      if (elapsed < 2600) {
+        rafId = requestAnimationFrame(tick);
+      } else {
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+      }
+    };
+
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
+  }, [showCompletionModal]);
 
   // Keyboard navigation (ArrowLeft / ArrowRight)
   useEffect(() => {
@@ -1941,6 +2013,84 @@ export default function PdfReader({ bookId }: { bookId: string }) {
                 </button>
               </div>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Book Completion Celebration Modal + Confetti */}
+      {showCompletionModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/45 backdrop-blur-[2px]">
+          <canvas
+            ref={confettiCanvasRef}
+            className="fixed inset-0 pointer-events-none z-50"
+          />
+          <div className="relative z-[51] w-full max-w-md rounded-3xl bg-white border border-amber-200 shadow-2xl p-6 text-center space-y-4">
+            <div className="w-14 h-14 rounded-2xl bg-amber-100 text-amber-700 flex items-center justify-center mx-auto shadow-xs">
+              <Trophy className="w-7 h-7" />
+            </div>
+
+            <div className="space-y-1.5">
+              <p className="inline-flex items-center gap-1 text-xs font-semibold uppercase tracking-wider text-emerald-700 bg-emerald-50 px-2.5 py-0.5 rounded-full">
+                <Sparkles className="w-3.5 h-3.5" />
+                Hoàn thành 100%
+              </p>
+              <h2 className="text-lg font-bold text-stone-900">
+                Chúc mừng bạn đã đọc xong cuốn sách!
+              </h2>
+              <p className="text-xs text-stone-600 line-clamp-2">
+                {book.title} ({totalPages} trang)
+              </p>
+            </div>
+
+            <div className="grid grid-cols-3 gap-2 rounded-2xl bg-stone-50 border border-stone-200 p-3 text-xs">
+              <div>
+                <p className="font-bold text-stone-900 text-base">
+                  {bookmarks.length}
+                </p>
+                <p className="text-stone-500">Thẻ đánh dấu</p>
+              </div>
+              <div>
+                <p className="font-bold text-stone-900 text-base">
+                  {highlights.length}
+                </p>
+                <p className="text-stone-500">Highlight</p>
+              </div>
+              <div>
+                <p className="font-bold text-stone-900 text-base">
+                  {pageNotes.length}
+                </p>
+                <p className="text-stone-500">Ghim Note</p>
+              </div>
+            </div>
+
+            <div className="flex flex-col sm:flex-row gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowCompletionModal(false);
+                  setActiveTab("notebook");
+                  setSidebarOpen(true);
+                }}
+                className="flex-1 inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-amber-700 hover:bg-amber-800 text-white text-xs font-medium cursor-pointer"
+              >
+                <NotebookPen className="w-4 h-4" />
+                Viết tổng kết Vở ghi
+              </button>
+              <Link
+                href="/"
+                className="flex-1 inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl border border-stone-200 bg-white hover:bg-stone-50 text-stone-800 text-xs font-medium"
+              >
+                Về Tủ sách
+              </Link>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setShowCompletionModal(false)}
+              className="text-xs text-stone-500 hover:text-stone-800 underline cursor-pointer"
+            >
+              Đóng để xem lại trang cuối
+            </button>
           </div>
         </div>
       )}
